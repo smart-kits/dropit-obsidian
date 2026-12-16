@@ -323,7 +323,10 @@
         ],
         "agent": "claude",
         "mode": "web",
-        "domain": "example.com"
+        "domain": "example.com",
+        "domains": [
+          "example.com"
+        ]
       }
     },
     {
@@ -361,7 +364,10 @@
         ],
         "agent": "claude",
         "mode": "web",
-        "domain": "docs.example.org"
+        "domain": "docs.example.org",
+        "domains": [
+          "docs.example.org"
+        ]
       }
     },
     {
@@ -553,7 +559,10 @@
         ],
         "agent": "claude",
         "mode": "web",
-        "domain": "docs.example.org"
+        "domain": "docs.example.org",
+        "domains": [
+          "docs.example.org"
+        ]
       }
     },
     {
@@ -935,7 +944,7 @@
       }
     },
     {
-      "name": "batch: a link in it is text — mode auto never opens a page for a batch",
+      "name": "batch: words with a link open that one site and no other",
       "handler": {
         "enabled": true,
         "kinds": [
@@ -968,13 +977,21 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--permission-mode",
+          "dontAsk",
           "--tools",
-          "",
+          "WebFetch",
+          "--allowedTools",
+          "WebFetch(domain:example.com)",
           "--strict-mcp-config",
           "--no-session-persistence"
         ],
         "agent": "claude",
-        "mode": "think"
+        "mode": "web",
+        "domain": "example.com",
+        "domains": [
+          "example.com"
+        ]
       }
     },
     {
