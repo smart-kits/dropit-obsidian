@@ -203,7 +203,9 @@ function serve(routes) {
 
 /** A pull endpoint that hands out `items` once, then nothing */
 function pages(...batches) {
-  return () => {
+  return (body, path = '') => {
+    // The pull that only says how far this device got: nothing new came in between
+    if (/why=ack/.test(path)) return { json: { items: [], has_more: false, next_after: 0 } };
     const items = batches.shift() ?? [];
     return { json: { items, has_more: false, next_after: items.length ? items[items.length - 1].seq : 0 } };
   };
@@ -751,7 +753,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     p.sync(false);                              // a push arrives while the first pull is in flight
     release();
     await first;
-    ok('the second request runs after the first', files.has('Inbox/09-17 08.00 two.md') && n === 2, `${n} pulls · ${[...files.keys()]}`);
+    ok('the second request runs after the first', files.has('Inbox/09-17 08.00 two.md') && n >= 2, `${n} pulls · ${[...files.keys()]}`);
   }
 
   console.log('── Send ──');
@@ -1080,10 +1082,8 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
 
   console.log('── Feedback ──');
   {
-    const url = new URL(DropitPlugin.issueUrl('3.0.3'));
-    const body = url.searchParams.get('body');
-    ok('a new issue on the public plugin repository', url.origin + url.pathname === 'https://github.com/smart-kits/dropit-obsidian/issues/new');
-    ok('title and body carry the version, and a warning about tokens', url.searchParams.get('title') === '[3.0.3] ' && body.includes('Plugin: 3.0.3') && /token/.test(body), body);
+    const url = new URL(DropitPlugin.feedbackUrl('3.0.3'));
+    ok('the feedback page, naming the plugin, its version and the language', url.pathname === '/feedback' && url.searchParams.get('client') === 'obsidian' && url.searchParams.get('v') === '3.0.3' && url.searchParams.get('lang') === 'en', url.href);
     ok('nothing from the account goes in it', !/dk_x|d_me|Inbox/.test(url.href), url.href);
   }
 
@@ -1329,7 +1329,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     p.meCache = { m: { plan: 'paid', paid_until: Date.now() + DAY, renews: false }, at: Date.now() };
     p.api = async (m, path, body) => { asked.push([m, path, body]); return { checkout_url: 'https://dropit.example/upgrade?_ptxn=txn_01abc', transaction_id: 'txn_01abc' }; };
     await p.openPlans();
-    ok('click, paid: one request for a one-time year, from this client, and the page it names opens', asked.length === 1 && asked[0][0] === 'POST' && asked[0][1] === '/v1/checkout' && asked[0][2].plan === 'year_once' && asked[0][2].from === 'obsidian'
+    ok('click, paid: one request for lifetime, from this client, and the page it names opens', asked.length === 1 && asked[0][0] === 'POST' && asked[0][1] === '/v1/checkout' && asked[0][2].plan === 'life' && asked[0][2].from === 'obsidian'
       && opened.at(-1) === 'https://dropit.example/upgrade?_ptxn=txn_01abc&src=obsidian', JSON.stringify([asked, opened]));
     p.api = async () => { throw Object.assign(new Error('slow down'), { code: 'RATE_LIMITED' }); };
     notices.length = 0;
@@ -1948,7 +1948,10 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
         : '- 链接：打开页面读正文，用一句话说它讲什么，再列 3 到 5 个要点，写出它的结论或值得注意之处；页面里有需要去做的事也列出；打不开就直接说打不开，不要根据网址猜。';
       const parts = ['sum', 'link'];
       const fresh = X.composePrompt(parts, l);
-      const prev = fresh.replace(fresh.split('\n').find((x) => x.startsWith(l === 'en' ? '- Link' : '- 链接')), oldLink);
+      const oldHead = l === 'en'
+        ? 'The item below came from another device: text and links as they are, images, PDFs, audio and video as files. Follow only the line below that matches it; no need to say what type it is:'
+        : '下面这条内容来自另一台设备：文字和链接直接给你，图片、PDF、音频、视频给的是文件。只按下面与它相符的那一行处理，不用说明它是什么类型：';
+      const prev = [oldHead, ...fresh.split('\n').slice(1)].join('\n').replace(fresh.split('\n').find((x) => x.startsWith(l === 'en' ? '- Link' : '- 链接')), oldLink);
       ok(`the link line: a 3.2.0 default prompt (${l}) becomes today's`, prev !== fresh && (() => { const up = X.upgradeRule({ agent: 'claude', mode: 'auto', parts, prompt: prev }).prompt; return up !== prev && up.includes('api.fxtwitter.com'); })());   // written in the language the plugin is in now, as every earlier upgrade was
       ok(`the link line: a prompt the person edited (${l}) is left alone`, X.upgradeRule({ agent: 'claude', mode: 'auto', parts, prompt: prev + ' mine' }).prompt === prev + ' mine');
     }
@@ -2545,7 +2548,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       const answer = answerOf2(files.get(notesIn(files)[0]));
       ok('a video the rule was not ticked for is left out of what the agent gets', started(p).length === 1 && answer.includes('file ./a.png') && !answer.includes('v.mp4'), answer);
       const plan = X.planRun({ ...rule(), agent: 'claude', argv: undefined }, X.narrowBatch(rule(), { kind: 'batch', parts: [{ kind: 'text', text: 'a' }, { kind: 'url', text: 'https://x.example/' }], text: 'a', files: [] }));
-      ok('a link inside a batch does not open a page: no web mode', plan.run && plan.mode === 'think', JSON.stringify(plan));
+      ok('words with a link in a batch: that site may be opened, no other', plan.run && plan.mode === 'web' && plan.domains.join() === 'x.example', JSON.stringify(plan));
     }
 
     // ── nothing runs by itself: nothing waits ──
@@ -3720,6 +3723,117 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     states.length = 0; painted.length = 0;
     await p.accountNow(true);
     ok('the same plan read again changes nothing', states.length === 0 && painted.length === 0);
+  }
+
+  console.log('── Receiving: progress, confirming, files tried again ──');
+  {
+    const { p, files } = await makePlugin();
+    let gate;
+    const waits = new Promise((res) => { gate = res; });
+    const given = [[text(1, 'hello'), blob(2, 'photo.png', { bytes: 7864320 })]];
+    const calls = serve({
+      'GET /v1/pull': () => { const items = given.shift() ?? []; return { json: { items, has_more: false, next_after: 2 } }; },
+      'GET /2': async () => { await waits; return { bytes: new Uint8Array([1]).buffer }; },
+    });
+    notices.length = 0;
+    const done = p.sync();
+    await new Promise((res) => setTimeout(res, 450));
+    ok('while a file downloads: which one, of how many, its name and size', notices.some((n) => /receiving 2 of 2/.test(n) && n.includes('photo.png') && n.includes('7.5 MB')), JSON.stringify(notices));
+    gate();
+    await done;
+    ok('done: the progress is gone, what arrived is remembered for the settings page', p.receiving === null && p.settings.lastArrival?.n === 2 && p.settings.lastArrival.seq === 2 && files.has(p.lastNote.path), JSON.stringify(p.settings.lastArrival));
+    const pulls = calls.filter((c) => c.path.startsWith('/v1/pull'));
+    ok('…and the service is told at once: one more pull, from the new place', pulls.length === 2 && /after=2&.*why=ack/.test(pulls[1].path), JSON.stringify(pulls.map((c) => c.path)));
+    await p.sync();
+    ok('nothing new: no extra pull', calls.filter((c) => c.path.startsWith('/v1/pull')).length === 3);
+  }
+  {
+    const { p } = await makePlugin();
+    let n = 0;
+    serve({ 'GET /v1/pull': () => (n++ ? new Error('offline') : { json: { items: [text(1, 'hello')], has_more: false, next_after: 1 } }) });
+    const got = await p.sync();
+    ok('the confirming pull fails: what arrived still counts, no error is shown', got === 1 && p.state !== 'error' && p.settings.cursor === 1, `${got} ${p.state}`);
+  }
+  {
+    const { p, files } = await makePlugin();
+    let up = false;
+    const one = blob(5, 'photo.png');
+    const given = [[one]];
+    const calls = serve({
+      'GET /v1/pull?after=4&limit=1': () => ({ json: { items: [one], has_more: false, next_after: 5 } }),
+      'GET /v1/pull': () => ({ json: { items: given.shift() ?? [], has_more: false, next_after: 5 } }),
+      'GET /5': () => (up ? { bytes: new Uint8Array([1]).buffer } : { status: 500 }),
+    });
+    notices.length = 0;
+    await p.sync();
+    const m = p.settings.missingAt[5];
+    ok('a failed file: said so, planned to be tried again, and not confirmed yet', notices.some((x) => /couldn't be downloaded/.test(x)) && m?.tries === 1 && m.next > Date.now() && !calls.some((c) => /why=ack/.test(c.path)), JSON.stringify([notices, m]));
+    await p.retryFiles();
+    ok('not due yet: nothing is asked', !calls.some((c) => /why=retry/.test(c.path)));
+    up = true;
+    await p.retryFiles(true);
+    await p.running;
+    const note = [...files.keys()].find((k) => k.endsWith('.md'));
+    ok('by hand: the file takes the place of the warning', files.get(note).includes('![[photo.png]]') && !files.get(note).includes('⚠️') && !p.settings.missingAt[5], files.get(note));
+    ok('…and now the service is told', calls.some((c) => /after=5&.*why=ack/.test(c.path)), JSON.stringify(calls.map((c) => c.path)));
+  }
+  {
+    const { p } = await makePlugin();
+    const gone = blob(6, 'old.png');
+    const given = [[gone]];
+    serve({ 'GET /v1/pull': () => ({ json: { items: given.shift() ?? [], has_more: false, next_after: 6 } }), 'GET /6': () => ({ status: 404, json: { error: 'NOT_FOUND' } }) });
+    await p.sync();
+    ok('a file that is gone is not tried again by itself', p.settings.missingAt[6]?.next === null, JSON.stringify(p.settings.missingAt[6]));
+    ok('…nor counted as something to retry: the note says what happened', p.failedFiles().length === 0);
+    for (let i = 0; i < 5; i++) { p.settings.missingAt[7] ??= { path: 'x', line: 'x' }; p.fileFailed(7, new Error('network')); }
+    {
+      // The file came, but its note can't be written: one copy at most, and not again a second later
+      const made = await makePlugin();
+      const one = blob(30, 'p.png');
+      const given30 = [[one]];
+      let up = false, gets = 0;
+      serve({ 'GET /v1/pull?after=29&limit=1': () => ({ json: { items: [one], has_more: false, next_after: 30 } }), 'GET /v1/pull': () => ({ json: { items: given30.shift() ?? [], has_more: false, next_after: 30 } }),
+        'GET /30': () => { gets++; return up ? { bytes: new Uint8Array([1]).buffer } : { status: 500 }; } });
+      await made.p.sync();
+      up = true;
+      const removed = [];
+      made.vault.delete = async (f) => { removed.push(f.path); made.files.delete(f.path); };
+      made.vault.process = async () => { throw new Error('read only'); };
+      await made.p.retryFiles(true);
+      const m30 = made.p.settings.missingAt[30];
+      ok('the note cannot be written: the copy is taken away, and the next try is minutes off, not at once', gets === 2 && removed.length === 1 && ![...made.files.keys()].some((k) => k.endsWith('.png')) && m30.next > Date.now() + 20_000, JSON.stringify([gets, removed, m30]));
+      // Its note is deleted meanwhile: nothing waits for it any more
+      made.files.delete(m30.path);
+      made.p.planFileRetry();
+      ok('its note was deleted: no timer, and arrival is confirmed again', made.p.filesWaiting().length === 0);
+      window.clearTimeout(made.p.fileRetryTimer);
+    }
+    {
+      // Another account in the middle of a retry: its item with the same number is not written into the old note
+      const made = await makePlugin();
+      await made.vault.create('old.md', 'warning');
+      made.p.settings.missingAt = { 40: { path: 'old.md', line: 'warning', tries: 1, next: Date.now() - 1 } };
+      made.p.api = async () => { made.p.settings.token = 'dk_other'; return { items: [blob(40, 'other.png')], has_more: false, next_after: 40 }; };
+      await made.p.retryFiles();
+      ok('the account changed while asking: nothing is written', made.files.get('old.md') === 'warning' && made.files.size === 1, JSON.stringify([...made.files.keys()]));
+      window.clearTimeout(made.p.fileRetryTimer);
+    }
+    {
+      const rule = { id: 'r', name: 'a', enabled: true, auto: true, agent: 'claude', mode: 'auto', kinds: ['text'], prompt: 'x' };
+      const made = await makePlugin({ agents: { consented: true, paused: false, handlers: [rule] } });
+      notices.length = 0;
+      made.p.tellTextLinks(); made.p.tellTextLinks();
+      ok('rules agreed to earlier: told once that links inside a text are opened now', notices.filter((x) => /links inside a text/.test(x)).length === 1, JSON.stringify(notices));
+    }
+    ok('three more tries after the first failure, then only by hand', p.settings.missingAt[7].tries === 5 && p.settings.missingAt[7].next === null);
+    p.settings.missingAt = { 9: { path: 'deleted.md', line: 'x' } };
+    ok('a failed file whose note was deleted is not counted, and nothing is asked for it', p.failedFiles().length === 0);
+    await p.app.vault.create('x', 'x').catch(() => {});
+    p.settings.missingAt = { 8: { path: 'x', line: 'x', tries: 1, next: Date.now() - 1 } };
+    p.api = async () => { throw new Error('offline'); };
+    await p.retryFiles();
+    ok('the service cannot be reached: later, without using up a try', p.settings.missingAt[8].tries === 1 && p.settings.missingAt[8].next > Date.now() + 50_000, JSON.stringify(p.settings.missingAt[8]));
+    window.clearTimeout(p.fileRetryTimer);
   }
 
   console.log(`\n${fail === 0 ? '✅' : '🛑'}  ${pass} passed, ${fail} failed\n`);

@@ -56,8 +56,9 @@ const RUN_AGENTS = {
       files: () => ['-p', '--safe-mode', '--permission-mode', 'dontAsk', '--tools', 'Read', '--allowedTools', 'Read(./**)',
         '--strict-mcp-config', '--no-session-persistence'],
       // One site: the one the link points to, or the one the person named. A link that redirects elsewhere is not checked
+      // A list of sites when a link is read through another (a post on x.com through api.fxtwitter.com) or a text holds several links
       web: (domain) => ['-p', '--safe-mode', '--permission-mode', 'dontAsk', '--tools', 'WebFetch',
-        '--allowedTools', `WebFetch(domain:${domain})`, '--strict-mcp-config', '--no-session-persistence'],
+        '--allowedTools', [].concat(domain).map((d) => `WebFetch(domain:${d})`).join(','), '--strict-mcp-config', '--no-session-persistence'],
       // Nothing added and nothing taken away: the person's own Claude Code settings decide what it may use (their skills, MCP
       // servers, hooks, instructions, allow and deny rules), and it starts with their whole environment. Only ever chosen by the person
       open: () => ['-p', '--no-session-persistence'],
@@ -111,17 +112,19 @@ function narrowBatch(handler, item) {
 }
 
 /**
- * What an item needs from an agent, decided here and not by the rule: a text gets no tool, a link gets the one site it
+ * What an item needs from an agent, decided here and not by the rule: a text gets no tool (or the public sites of the links in it), a link gets the one site it
  * points to, a file gets only its own copy. A rule can still name a mode of its own ('think' | 'files' | 'web' | 'open');
  * 'open' is never picked here: it hands the agent everything the person's own setup allows, so only the person asks for it.
  */
 function modeFor(handler, item) {
   const m = handler && handler.mode;
   if (m === 'think' || m === 'files' || m === 'web' || m === 'open') return m;
-  // Items sent together: files in it → only its own copies to read; none → no tools. A link in it is text: no page is opened
-  if (item.kind === 'batch') return partsOf(item).some(isFilePart) ? 'files' : 'think';
+  // Items sent together: files in it → only its own copies to read; words only → the sites their links point to, or no tools
+  if (item.kind === 'batch') return partsOf(item).some(isFilePart) ? 'files' : linkHostsIn(item.text).length ? 'web' : 'think';
   const kind = RUN_KINDS.includes(item.kind) ? item.kind : 'file';
-  return kind === 'url' ? 'web' : kind === 'text' ? 'think' : 'files';
+  // A note with a link in it ("for 13xue later: https://x.com/…") is about the page: without opening it there is nothing to say
+  if (kind === 'text') return linkHostsIn(item.text).length ? 'web' : 'think';
+  return kind === 'url' ? 'web' : 'files';
 }
 
 /** The environment an agent is started with: where it lives, and who is asking (its login lives in the keychain) */
@@ -151,15 +154,50 @@ function safeFileName(name, max = 80) {
   return (s || 'file').slice(0, max).trim();
 }
 
-/** The host of a link, only when it is a plain http(s) link without a login in it; else null */
+/**
+ * A site on the public internet, by its name. What arrives can be written by someone else, so a link in it must never send the agent to
+ * this machine, the home router or a company's inner network: no addresses (the URL parser turns every way of writing an IPv4 one into
+ * digits and dots), no names without a dot, no names that only mean something inside a network, and none of the services whose names
+ * resolve to whatever address is written in them. A public name can still be pointed at an inner address by whoever owns it; that is not checked.
+ */
+const INNER_TLD = new Set(['local', 'localhost', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'arpa', 'test', 'invalid']);
+const ADDRESS_NAMES = /(^|\.)(nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|vcap\.me|traefik\.me)$/;
+function publicHost(host) {
+  const h = String(host).toLowerCase().replace(/\.$/, '');
+  if (h.length > 253 || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h)) return null;
+  const top = h.slice(h.lastIndexOf('.') + 1);
+  return /[a-z]/.test(top) && !INNER_TLD.has(top) && !ADDRESS_NAMES.test(h) ? h : null;
+}
+
+/** The host of a link, only when it is a plain http(s) link to a public site without a login in it; else null */
 function linkHost(text) {
   try {
     const u = new URL(String(text).trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     if (u.username || u.password || !u.hostname) return null;
-    return u.hostname.toLowerCase();
+    return publicHost(u.hostname);
   } catch { return null; }
 }
+
+/** The hosts of the plain http(s) links inside a text (a note with links in it), at most `max`, each once */
+function linkHostsIn(text, max = 3) {
+  const out = [];
+  for (const m of String(text ?? '').matchAll(/https?:\/\/[^\s<>"'`）」』，。、]+/gi)) {
+    const h = linkHost(m[0]);
+    if (h && !out.includes(h)) out.push(h);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Sites a link's page is read through instead of (or as well as) its own: what the link line of the prompt tells it to use */
+const READ_VIA = {
+  'x.com': ['api.fxtwitter.com'], 'twitter.com': ['api.fxtwitter.com'], 'mobile.twitter.com': ['api.fxtwitter.com'],
+  'github.com': ['api.github.com', 'raw.githubusercontent.com'],
+  'www.bilibili.com': ['api.bilibili.com'], 'b23.tv': ['api.bilibili.com'],
+};
+/** The sites an agent in web mode may fetch from, for these link hosts */
+const webDomainsFor = (hosts) => [...new Set(hosts.flatMap((h) => [h, ...(READ_VIA[h] || [])]))];
 
 /** A model name is one word of letters, digits and . _ : - [ ] — never something that could read as another option or carry a space */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,79}$/;
@@ -195,9 +233,10 @@ function planRun(handler, item) {
   const build = agent.modes[mode];
   if (!build) return { run: false, why: 'skipped:unsupported-mode' };
   if (mode === 'web') {
-    const domain = handler.webDomain || (kind === 'url' ? linkHost(text) : null);
-    if (!domain || !/^[a-z0-9.-]+$/i.test(domain)) return { run: false, why: 'skipped:no-domain' };
-    return { run: true, argv: [...build(domain), ...modelArgs(agent, handler)], bin: agent.bin, agent: handler.agent, mode, domain };
+    const hosts = handler.webDomain ? [handler.webDomain] : kind === 'url' ? [linkHost(text)].filter(Boolean) : linkHostsIn(text);
+    const domains = webDomainsFor(hosts);
+    if (!domains.length || !domains.every((d) => /^[a-z0-9.-]+$/i.test(d))) return { run: false, why: 'skipped:no-domain' };
+    return { run: true, argv: [...build(domains), ...modelArgs(agent, handler)], bin: agent.bin, agent: handler.agent, mode, domain: domains[0], domains };
   }
   const hasFiles = batch ? partsOf(item).some(isFilePart) : kind !== 'text' && kind !== 'url';
   const needsFiles = mode === 'files' || (mode === 'open' && hasFiles);
@@ -289,13 +328,13 @@ function sanitizeAnswer(text, max = RUN_DEFAULTS.maxAnswerChars) {
 const PROMPT_PARTS = {
   ocr: { kinds: ['image', 'file'], en: '- Image or PDF: first copy out the text in it exactly, then say in one sentence what it is; for a receipt, ticket, business card or ID, list the key facts (who, amount, date, contact); list anything to do and any time mentioned. For a long PDF give only the title, the main points and the key facts, not all of it.', zh: '- 图片或 PDF：先把里面的文字原样抄出来，再用一句话说明这是什么；是收据、票据、名片、证件这类，列出关键信息（商家或姓名、金额、日期、联系方式）；里面有要做的事或提到的时间，另列出来。很长的 PDF 只写标题、要点和关键信息，不整篇转录。' },
   audio: { kinds: ['video', 'file'], en: '- Audio or video: transcribe it, keeping the words as spoken and dropping only obvious filler, with "[inaudible]" where you cannot hear; then give up to 3 points, and list anything to do with the time mentioned; for a video without speech, describe it in one sentence.', zh: '- 音频或视频：转写成文字，保持原话，只去掉明显的口头赘词，听不清的写「[听不清]」；然后用 3 点以内概括，并列出需要去做的事和提到的时间；没有人声的视频，用一句话说画面。' },
-  link: { kinds: ['url'], en: '- Link: open the page and read it; say in one sentence what it is about, then give 3 to 5 key points and its conclusion or what is worth noting; list anything it asks you to do. For a post on x.com or twitter.com, if you can reach it, read api.fxtwitter.com/<user>/status/<id> instead (JSON, no login); for bilibili, api.bilibili.com/x/web-interface/view?bvid=<BV id> gives only the title, uploader and length, not what is said. If the page is empty (it needs a login or scripts, as Douyin, WeChat Channels and Xiaohongshu do) or you cannot open it, say so, and give only the title and author the share text itself shows; never guess from the address.', zh: '- 链接：打开页面读正文，用一句话说它讲什么，再列 3 到 5 个要点，写出它的结论或值得注意之处；页面里有需要去做的事也列出。x.com 或 twitter.com 的推文，如果能联网，改读 api.fxtwitter.com/<用户名>/status/<编号>（返回 JSON，不用登录）；bilibili 的 api.bilibili.com/x/web-interface/view?bvid=<BV 号> 只能得到标题、作者和时长，读不到视频里说了什么。页面是空的（要登录或靠脚本渲染，比如抖音、视频号、小红书）或打不开时，直说读不到，只转述分享文字里本身有的标题和作者，不要根据网址猜。' },
+  link: { kinds: ['url'], en: '- Link: open the page and read it; say in one sentence what it is about, then give 3 to 5 key points and its conclusion or what is worth noting; list anything it asks you to do. For a post on x.com or twitter.com, if you can reach it, read api.fxtwitter.com/<user>/status/<id> instead (JSON, no login); for bilibili, api.bilibili.com/x/web-interface/view?bvid=<BV id> gives only the title, uploader and length, not what is said. If the page is empty (it needs a login or scripts, as Douyin, WeChat Channels and Xiaohongshu do) or you cannot open it, say so, and give only the title and author the share text itself shows; never guess from the address. A link inside a text is read the same way: write what the page says, then one sentence on how it bears on what the text says it is for; repeating the text without reading the page is not an answer.', zh: '- 链接：打开页面读正文，用一句话说它讲什么，再列 3 到 5 个要点，写出它的结论或值得注意之处；页面里有需要去做的事也列出。x.com 或 twitter.com 的推文，如果能联网，改读 api.fxtwitter.com/<用户名>/status/<编号>（返回 JSON，不用登录）；bilibili 的 api.bilibili.com/x/web-interface/view?bvid=<BV 号> 只能得到标题、作者和时长，读不到视频里说了什么。页面是空的（要登录或靠脚本渲染，比如抖音、视频号、小红书）或打不开时，直说读不到，只转述分享文字里本身有的标题和作者，不要根据网址猜。文字里带的链接也照这样打开读：先写页面里讲了什么，再用一句话说它和文字里写的用途有什么关系；只复述文字、不读链接不算处理完。' },
   sum: { kinds: ['text'], en: '- Text: say what it is about in one sentence; list what needs doing, one sentence each, with any time mentioned; list dates, amounts and contact details exactly as written; if it is an idea or a question, add one sentence on the most important point; leave out whatever is not there.', zh: '- 文字：用一句话概括；把需要去做的事逐条列出，每条一句话，带上提到的时间；日期、金额、联系方式照原样列出；是想法或问题的，再用一句话点出最关键的一点；里面没有的就不写。' },
 };
 const PROMPT_ORDER = ['ocr', 'audio', 'link', 'sum'];
 const PROMPT_FRAME = {
-  en: { head: 'The item below came from another device: text and links as they are, images, PDFs, audio and video as files. Follow only the line below that matches it; no need to say what type it is:', tail: 'Output only the result, starting straight with the content, with no greeting or closing; use plain paragraphs and short lists, no headings; use only what the item contains, write "not sure" where it is unclear and never make anything up; write in the language of the item.' },
-  zh: { head: '下面这条内容来自另一台设备：文字和链接直接给你，图片、PDF、音频、视频给的是文件。只按下面与它相符的那一行处理，不用说明它是什么类型：', tail: '只输出结果，从内容直接写起，没有开场白和结语；用普通段落和短列表，不用标题；只用内容里有的信息，拿不准的直接写「不确定」，不要编造；用内容本身的语言写。' },
+  en: { head: 'The item below came from another device: text and links as they are, images, PDFs, audio and video as files. Follow the lines below that match it (a text with links in it matches both the text line and the link line); no need to say what type it is:', tail: 'Output only the result, starting straight with the content, with no greeting or closing; use plain paragraphs and short lists, no headings; use only what the item contains, write "not sure" where it is unclear and never make anything up; write in the language of the item.' },
+  zh: { head: '下面这条内容来自另一台设备：文字和链接直接给你，图片、PDF、音频、视频给的是文件。按下面与它相符的行处理（文字里带着链接，文字那一行和链接那一行都要做），不用说明它是什么类型：', tail: '只输出结果，从内容直接写起，没有开场白和结语；用普通段落和短列表，不用标题；只用内容里有的信息，拿不准的直接写「不确定」，不要编造；用内容本身的语言写。' },
 };
 function composePrompt(parts, lang) {
   const l = lang === 'zh' ? 'zh' : 'en';
@@ -431,6 +470,10 @@ function withDeadline(promise, ms) {
 }
 // A failed sync tries again by itself after these waits (the last one repeats)
 const SYNC_RETRY_MS = [5_000, 15_000, 60_000];
+// A file that failed to download tries again by itself after these waits; then only when asked
+const FILE_RETRY_MS = [30_000, 120_000, 600_000];
+// Receiving shows itself once it has taken this long: words alone are there before anyone could read that they are coming
+const RECEIVING_SHOW_MS = 400;
 // Items that arrive within this long of the last arrival Notice join it (one Notice with the total)
 const ARRIVAL_JOIN_MS = 5_000;
 // How much of the start of a part of a batch note is remembered, to find where it is when a part that was sent before it arrives
@@ -465,7 +508,9 @@ const DEFAULTS = {
   sent: [],                      // seqs this device sent: they come back in the pull, and are skipped
   targets: [],                   // device ids this vault sends to by default; empty = all of them, and the request carries no `to`
   appended: [],                  // seqs added to the append note or daily notes, as [first, last] ranges
-  missingAt: {},                 // seq → { path, line }: the warning written where a failed download goes
+  missingAt: {},                 // seq → { path, line, tries, next }: the warning written where a failed download goes, and when it is tried again
+  toldTextLinks: false,          // said once that rules now open the links inside a text
+  lastArrival: null,             // { at, n, seq }: what the settings page says arrived last (not the note's name: it starts with the item's words)
   moments: {},                   // one-time notices already shown, as "<which>.<period>": the time; a notice never repeats within its period
   lastPlan: '',                  // the plan this account was last seen on: 'paid' → 'free' is what says Paid just ended
   lastPaidUntil: 0,              // …and when that paid period was to end
@@ -580,7 +625,14 @@ const STRINGS = {
       error: (msg) => `${msg} · click to try again`,
     },
     unnamedFile: 'untitled file',
-    missing: (name, kb, msg) => `⚠️ ${name} (${kb} KB) couldn't be downloaded: ${msg}. Settings → dropit → Pull again tries once more.`,
+    missing: (name, kb, msg) => `⚠️ ${name} (${kb} KB) couldn't be downloaded: ${msg}. To try again: Settings → dropit → Retry.`,
+    receiving: (k, total, name, size) => `dropit: receiving ${k} of ${total}${name ? `\n${name}${size ? ` (${size})` : ''}` : ''}`,
+    filesFailed: (n, auto) => `${n} file${n === 1 ? '' : 's'} couldn't be downloaded.${auto ? ' It will be tried again automatically.' : ''}`,
+    filesBack: (n) => `dropit: ${n} file${n === 1 ? '' : 's'} downloaded after another try`,
+    textLinks: 'dropit: your AI rules now also open the links inside a text, only on the public sites they point to. Rules are under Settings → dropit.',
+    retryNow: 'Retry now', retry: 'Retry', open: 'Open',
+    arrivals: 'Latest arrivals', arrivedLast: (time, n, note) => `Last: ${time}, ${n} item${n === 1 ? '' : 's'}${note ? `, in “${note}”` : ''}`, arrivedNone: 'Nothing received yet.',
+    filesLeft: (n) => `${n} to retry`,
     preparing: 'dropit: preparing the account… this can take a few seconds',
     // The real-time delivery moments (T1 days left, T2 under a day, T3 ended, N not in the plan). `v` is what the service said
     // about the account and the plans (see momentFacts): a number it didn't give is left out, never written here.
@@ -700,7 +752,6 @@ const STRINGS = {
     cancel: 'Cancel',
     reportIssue: 'Report a problem',
     sourceCode: 'Source code',
-    issueBody: (env) => `What happened, or what you'd like:\n\n\n---\n${env}\n\nPlease don't paste a token (dk_…) or anything private: issues are public.`,
     advanced: 'Advanced',
     serverAddress: 'Server address',
     serverAddressDesc: 'Rarely needs changing. If it stops answering, the built-in address is tried next.',
@@ -732,7 +783,7 @@ const STRINGS = {
       aiTip: 'New items are handed to the agent below, on this computer. dropit calls no model and keeps no key: the agent uses its own sign-in. Nothing runs until you turn this on.',
       agent: 'Agent',
       agentCustom: 'Custom command',
-      agentTipClaude: 'Checked on this version: a text gets no tools, a link may open its one site, a file may read only its own copy.',
+      agentTipClaude: 'Checked on this version: a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy.',
       agentTipOther: 'Its arguments have not been checked here, so what it may do is up to you.',
       command: 'Command',
       commandTip: 'What dropit starts — no shell, and what arrived goes in on standard input, never into the command. Edit it to run the agent your way; Reset brings the default back. The automatic per-item permissions apply to the default Claude command only.',
@@ -748,7 +799,7 @@ const STRINGS = {
       customNoLimits: 'A custom command runs exactly as you wrote it; dropit adds no limits.',
       aiSettings: 'AI settings',
       fullAccess: 'Don’t limit the agent',
-      fullAccessTip: 'Advanced. Off (default): a text gets no tools, a link can open its one site, a file can read its own copy. On: the agent may use everything your own Claude Code allows — going online, reading and writing files, running commands, skills, MCP servers — and dropit adds no limit. Read the warning first.',
+      fullAccessTip: 'Advanced. Off (default): a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy. On: the agent may use everything your own Claude Code allows — going online, reading and writing files, running commands, skills, MCP servers — and dropit adds no limit. Read the warning first.',
       keepOriginalTip: 'On: the note stays as received and the result goes into a new note beside it. Off: a received text or link becomes one note — what arrived (quoted), then the result. A file is always kept, with the result beside it.',
       tryButton: 'Try it',
       tryTip: 'Runs it once on the latest item you received, so you can see what comes out. Asks first.',
@@ -770,7 +821,7 @@ const STRINGS = {
     },
     agents: {
       ruleName: 'Auto',
-      noteClaude: 'Permissions are set per item: a text gets no tools, a link can open its one site, a file can read only its own copy.',
+      noteClaude: 'Permissions are set per item: a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy.',
       failedAuto: (seq, why) => `dropit: couldn’t process #${seq} — ${why}`,
       kinds: { text: 'Text', url: 'Links', image: 'Images', video: 'Videos', file: 'Files' },
       modes: { think: 'Read the text only', files: 'Read this item’s files', web: 'Go online', open: 'No limits' },
@@ -948,7 +999,14 @@ const STRINGS = {
       error: (msg) => `${msg} · 点击重试`,
     },
     unnamedFile: '未命名文件',
-    missing: (name, kb, msg) => `⚠️ ${name}（${kb} KB）没能下载下来：${msg}。设置 → dropit → 重新拉取 会再试一次。`,
+    missing: (name, kb, msg) => `⚠️ ${name}（${kb} KB）没能下载下来：${msg}。要再试：设置 → dropit → 重试。`,
+    receiving: (k, total, name, size) => `dropit：正在接收 ${k}/${total}${name ? `\n${name}${size ? `（${size}）` : ''}` : ''}`,
+    filesFailed: (n, auto) => `${n} 个文件没有下载成功。${auto ? '稍后会自动重试。' : ''}`,
+    filesBack: (n) => `dropit：重试后下载成功 ${n} 个文件`,
+    textLinks: 'dropit：AI 规则现在也会打开文字里带的链接，只限链接指向的公开网站。规则在 设置 → dropit 里。',
+    retryNow: '立即重试', retry: '重试', open: '打开',
+    arrivals: '最近收到', arrivedLast: (time, n, note) => `上次：${time}，${n} 条${note ? `，在「${note}」` : ''}`, arrivedNone: '还没有收到过内容。',
+    filesLeft: (n) => `${n} 个待重试`,
     preparing: 'dropit：正在准备账号…可能要几秒钟',
     moment: (kind, v, left) => {
       const head = { T1: `实时送达体验${left}。`, T2: '实时送达体验不到 1 天就结束了。', T3: '实时送达的体验结束了。', N: '当前套餐不含实时送达。' }[kind];
@@ -1058,7 +1116,6 @@ const STRINGS = {
     cancel: '取消',
     reportIssue: '反馈问题',
     sourceCode: '源代码',
-    issueBody: (env) => `发生了什么，或者你希望怎样：\n\n\n---\n${env}\n\n请不要贴 token（dk_ 开头）或私人内容：issue 是公开的。`,
     advanced: '高级',
     serverAddress: '服务地址',
     serverAddressDesc: '一般不用改。这个地址连不上时，会自动改用内置地址。',
@@ -1105,7 +1162,7 @@ const STRINGS = {
       customNoLimits: '自定义命令按你写的原样运行，dropit 不加任何限制。',
       aiSettings: 'AI 设置',
       fullAccess: '不限制 agent',
-      fullAccessTip: '高级选项。关（默认）：文字没有工具，链接只能打开它指向的网站，文件只能读自己的副本。开：agent 可以使用你自己的 Claude Code 允许的一切——联网、读写文件、运行命令、技能、MCP 服务——dropit 不加任何限制。先读警告。',
+      fullAccessTip: '高级选项。关（默认）：文字没有工具；收到链接，或文字里带链接时，只能打开它们指向的公开网站（X、GitHub、B 站还会用对应的公开接口）；文件只能读自己的副本。开：agent 可以使用你自己的 Claude Code 允许的一切——联网、读写文件、运行命令、技能、MCP 服务——dropit 不加任何限制。先读警告。',
       keepOriginalTip: '开：收到的笔记保持原样，结果写成旁边的新笔记。关：收到的文字或链接变成一条笔记——先引用收到的内容，再写结果。文件始终保留，结果写在旁边。',
       tryButton: '试一下',
       tryTip: '拿收到的最新一条跑一次，看结果长什么样。跑之前会先确认。',
@@ -1127,7 +1184,7 @@ const STRINGS = {
     },
     agents: {
       ruleName: '自动处理',
-      noteClaude: '权限按每条内容分别给：文字没有任何工具，链接只能打开它指向的那一个网站，文件只能读它自己的副本。',
+      noteClaude: '权限按每条内容分别给：文字没有工具；收到链接，或文字里带链接时，只能打开它们指向的公开网站（X、GitHub、B 站还会用对应的公开接口）；文件只能读自己的副本。',
       failedAuto: (seq, why) => `dropit：没能处理 #${seq} —— ${why}`,
       kinds: { text: '文字', url: '链接', image: '图片', video: '视频', file: '文件' },
       modes: { think: '只读文字', files: '读这条内容的文件', web: '联网', open: '不限制' },
@@ -1361,6 +1418,8 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       window.clearTimeout(this.reconnectTimer);
       window.clearTimeout(this.retryTimer);
       window.clearTimeout(this.syncRetryTimer);
+      window.clearTimeout(this.fileRetryTimer);
+      this.receivingDone();
       for (const timer of this.batchTimers.values()) window.clearTimeout(timer);
       this.batchTimers.clear();
       this.batchMembers.clear();
@@ -1380,6 +1439,10 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     // the whole catch-up and a ticket round trip. A push that lands mid-sync just queues one more sync.
     this.connect();
     await this.sync(false, { why: 'open' });
+    // Notes deleted since: their files are not wanted any more
+    for (const [seq, m] of Object.entries(this.settings.missingAt)) if (!this.app.vault.getFileByPath(m.path)) delete this.settings.missingAt[seq];
+    this.tellTextLinks();
+    this.planFileRetry();                          // files that failed before Obsidian was closed
     if (Date.now() - (this.settings.endpointsCheckedAt ?? 0) > ENDPOINTS_CHECK_MS) this.refreshEndpoints();
     // The account's own state (Paid ending or ended): looked at when Obsidian opens, twice a day at most
     if (Date.now() - (this.settings.momentsCheckedAt ?? 0) > MOMENTS_CHECK_MS && !this.unloaded && !this.authLost) {
@@ -1403,6 +1466,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     this.settings.targets = cleanTargets(data.targets);
     this.settings.appended = (data.appended ?? []).map((r) => [...r]);
     this.settings.missingAt = { ...(data.missingAt ?? {}) };
+    if (!Number.isInteger(this.settings.lastArrival?.seq)) this.settings.lastArrival = null;
     this.settings.moments = data.moments && typeof data.moments === 'object' ? { ...data.moments } : {};
     this.settings.agents = normalizeAgents(data.agents);
     // Upgrading from a version that didn't record it: everything up to the cursor is already in the vault.
@@ -1456,8 +1520,16 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     const ctx = { written: [], auto: [], noAuto: why === 'repull' };
     this.repulling = why === 'repull';
     try {
+      let confirming = false;
       for (let hasMore = true; hasMore; ) {
-        const page = await this.api('GET', `/v1/pull?after=${this.settings.cursor}&limit=${PAGE}${since ? `&since=${since}` : ''}${why ? `&why=${why}` : ''}`);
+        let page;
+        try { page = await this.api('GET', `/v1/pull?after=${this.settings.cursor}&limit=${PAGE}${since ? `&since=${since}` : ''}${confirming ? '&why=ack' : why ? `&why=${why}` : ''}`); } catch (err) {
+          if (confirming) { console.error('[dropit] confirm', err); break; }   // everything is written; the next pull says so instead
+          throw err;
+        }
+        const before = ctx.written.length;
+        const coming = page.items.filter((x) => this.isNew(x));
+        this.expect(coming.length, page.has_more);
         for (const [at, item] of page.items.entries()) {
           // Turned off mid-sync: stop writing, and keep the place reached (a new copy of the plugin carries on from it)
           if (this.unloaded) {
@@ -1465,15 +1537,22 @@ const DropitPlugin = class DropitPlugin extends Plugin {
             return ctx.written.length;
           }
           this.fetchAhead(page.items, at);
+          if (this.isNew(item)) this.receivingNow(item);
           const done = await this.deliver(item, ctx);
           if (done) ctx.written.push(done);
           ctx.reached = item.seq;
         }
         // advance the cursor only after writing — a duplicate beats a lost item
-        this.settings.cursor = page.next_after;
-        await this.save();
-        hasMore = page.has_more;
+        if (!confirming || page.next_after > this.settings.cursor) {
+          this.settings.cursor = page.next_after;
+          await this.save();
+        }
+        // The service learns how far this device got from where its next pull starts. So once something was written, ask one more time:
+        // the sender then sees it arrived now, not the next time this vault happens to pull. Not while a file is still to be tried again
+        confirming = !page.has_more && ctx.written.length > before && !this.filesWaiting().length && !this.unloaded;
+        hasMore = page.has_more || confirming;
       }
+      this.receivingDone();
       const wasLost = !!this.authLost;
       this.error = null;
       this.authLost = null;
@@ -1481,8 +1560,15 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       window.clearTimeout(this.syncRetryTimer);
       this.setStatus(this.liveState());
       this.hookQueue = this.hookQueue.then(() => this.runAuto(ctx.auto)).catch((err) => console.error('[dropit] auto', err));
-      if (ctx.written.length) this.announce(ctx.written, why === 'repull');
-      else if (verbose) new Notice(t.nothingNew);
+      if (ctx.written.length) {
+        this.settings.lastArrival = { at: Date.now(), n: ctx.written.length, seq: ctx.written[ctx.written.length - 1].seq };
+        this.lastNote = { seq: this.settings.lastArrival.seq, path: ctx.written[ctx.written.length - 1].note };
+        await this.save();
+        this.announce(ctx.written, why === 'repull');
+        this.tab?.drawArrivals?.();
+      } else if (verbose && !this.failedFiles().length) new Notice(t.nothingNew);
+      // Asked for by hand: the files that failed are tried now as well
+      if (verbose) window.setTimeout(() => this.retryFiles(true), 0); else this.planFileRetry();
       // Syncing by hand is also when real-time gets another try — e.g. right after upgrading, or once the key works again.
       if (verbose && this.noRealtime) { this.noRealtime = false; this.connect(); }
       else if (wasLost) this.connect();
@@ -1506,9 +1592,166 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       if (verbose) errorNotice(`dropit: ${err.message}`, err);
     } finally {
       this.repulling = false;
+      this.receivingDone();
       this.dropFetched();
     }
     return ctx.written.length;
+  }
+
+  // ── What is arriving, shown while it arrives ──────────────────────────
+
+  /** Will this item be written? (not sent from here, not received before) */
+  isNew(item) {
+    return item.seq > this.settings.maxSeq && !this.settings.sent.includes(item.seq) && !(item.device_id && item.device_id === this.settings.device_id);
+  }
+
+  /** A page came: `n` more items to write. `more`: there are further pages, how many nobody knows yet */
+  expect(n, more) {
+    if (!n) return;
+    const r = (this.receiving ??= { k: 0, total: 0, more: false, item: null, notice: null, timer: 0 });
+    r.total += n;
+    r.more = !!more;
+  }
+
+  receivingNow(item) {
+    const r = this.receiving;
+    if (!r) return;
+    r.k++;
+    r.item = item;
+    if (r.notice || !r.timer) this.receivingDraw(!!r.notice);
+    r.timer ||= window.setTimeout(() => { if (this.receiving === r) this.receivingDraw(true); }, RECEIVING_SHOW_MS);
+  }
+
+  /** The status bar always; a Notice (the only place on a phone) once it takes a moment. One Notice, rewritten as it goes */
+  receivingDraw(show) {
+    const r = this.receiving;
+    if (!r || this.unloaded) return;
+    const total = `${r.total}${r.more ? '+' : ''}`;
+    this.setStatus('syncing');
+    if (show) {
+      const text = t.receiving(r.k, total, r.item?.url ? r.item.meta?.filename ?? t.unnamedFile : '', sizeText(r.item?.bytes));
+      if (r.notice?.setMessage) r.notice.setMessage(text);
+      else { r.notice?.hide?.(); r.notice = new Notice(text, 0); }
+    }
+    this.tab?.drawArrivals?.();
+  }
+
+  receivingDone() {
+    const r = this.receiving;
+    if (!r) return;
+    window.clearTimeout(r.timer);
+    r.notice?.hide?.();
+    this.receiving = null;
+    this.tab?.drawArrivals?.();
+  }
+
+  // ── Files that failed to download ─────────────────────────────────────
+
+  /** Rules agreed to before 3.4.0 did not open links inside a text. Said once, before the first one does */
+  tellTextLinks() {
+    const A = this.settings.agents;
+    if (this.settings.toldTextLinks || !isDesktop()) return;
+    this.settings.toldTextLinks = true;
+    if (A?.consented && A.handlers?.some((r) => r.enabled && r.agent === 'claude' && (r.mode ?? 'auto') === 'auto' && r.kinds?.includes('text'))) new Notice(t.textLinks, 20_000);
+    this.save().catch(() => {});
+  }
+
+  /** Failed files that will still be tried again by themselves */
+  /**
+   * Failed files there is still something to do about. Not one whose note was deleted (there is nowhere to put it), and not one the
+   * service no longer has: those only stay as the line in their note
+   */
+  failedFiles() {
+    return Object.entries(this.settings.missingAt).filter(([, m]) => !m.gone && this.app.vault.getFileByPath(m.path)).map(([seq]) => Number(seq));
+  }
+
+  filesWaiting() {
+    return this.failedFiles().filter((seq) => this.settings.missingAt[seq].next != null);
+  }
+
+  planFileRetry() {
+    window.clearTimeout(this.fileRetryTimer);
+    const next = Math.min(...this.filesWaiting().map((seq) => this.settings.missingAt[seq].next));   // Infinity when none
+    if (!Number.isFinite(next) || this.unloaded || this.authLost) return;
+    this.fileRetryTimer = window.setTimeout(() => this.retryFiles(), Math.max(1_000, next - Date.now()));
+  }
+
+  /** After a failed try: when the next one is, or none (a file that is gone, today's downloads used up, tried enough) */
+  fileFailed(seq, err) {
+    const m = this.settings.missingAt[seq];
+    if (!m) return;
+    const tries = m.tries ?? 0;
+    const hopeless = err?.status === 404 || err?.status === 410 || err?.status === 429;
+    m.tries = tries + 1;
+    if (err?.status === 404 || err?.status === 410) m.gone = true;
+    m.next = hopeless || tries >= FILE_RETRY_MS.length ? null : Date.now() + FILE_RETRY_MS[tries];
+  }
+
+  /** Try failed files again: those whose time has come, or (`all`) every one, asked for by hand. Never beside a sync */
+  retryFiles(all = false) {
+    this.retrying ??= this.retryFilesNow(all).catch((err) => {
+      console.error('[dropit] retry', err);
+      // Whatever went wrong, what was due must not be due again at once: that would download the same file every second
+      for (const m of Object.values(this.settings.missingAt)) if (m.next != null) m.next = Math.max(m.next, Date.now() + 60_000);
+    }).finally(() => {
+      this.retrying = null;
+      this.planFileRetry();
+      this.tab?.drawArrivals?.();
+      if (!this.running && this.state !== 'error' && this.settings.token && !this.unloaded) this.setStatus(this.liveState());
+    });
+    return this.retrying;
+  }
+
+  async retryFilesNow(all) {
+    await this.running;
+    const open = new Set(this.failedFiles());
+    const due = Object.entries(this.settings.missingAt).filter(([seq, m]) => open.has(Number(seq)) && (all || (m.next != null && m.next <= Date.now() + 1_000))).map(([seq]) => Number(seq)).sort((a, b) => a - b);
+    if (!due.length || !this.settings.token || this.unloaded) return;
+    let back = 0;
+    const token = this.settings.token;
+    const ctx = { index: this.buildIndex(), written: [], auto: [], noAuto: false };
+    try {
+      this.expect(due.length, false);
+      for (const seq of due) {
+        if (this.unloaded) return;
+        const at = this.settings.missingAt[seq];
+        if (!at) continue;
+        // A link lasts a few minutes: ask for this one item again
+        let page;
+        try { page = await this.api('GET', `/v1/pull?after=${seq - 1}&limit=1&why=retry`); } catch (err) {
+          // The service can't be reached: not this file's fault, so it doesn't count as one of its tries
+          console.error('[dropit] retry', err);
+          for (const s of due) { const m = this.settings.missingAt[s]; if (m?.next != null) m.next = Date.now() + 60_000; }
+          if (all) errorNotice(`dropit: ${err.message}`, err);
+          break;
+        }
+        if (this.settings.token !== token) return;        // another account now: its item of that number is not this one
+        const item = page.items.find((x) => x.seq === seq);
+        if (!item?.url) { this.fileFailed(seq, { status: 404 }); continue; }
+        this.receivingNow(item);
+        if (await this.retryMissing(item, at.path, ctx)) back++;
+      }
+    } finally {
+      this.receivingDone();
+      if (!this.unloaded) await this.save();
+    }
+    this.hookQueue = this.hookQueue.then(() => this.runAuto(ctx.auto)).catch((err) => console.error('[dropit] auto', err));
+    if (back) new Notice(t.filesBack(back), 6_000);
+    const left = this.failedFiles().length;
+    if (left && all) this.filesNotice();
+    // Nothing is left to wait for: the service may now hear how far this device got (see syncOnce)
+    if (back && !this.filesWaiting().length) this.sync(false, { why: 'ack' });
+  }
+
+  /** Said when a file failed: whether it comes back by itself, and a way to try now */
+  filesNotice() {
+    const n = this.failedFiles().length;
+    if (!n) return;
+    const notice = new Notice(createFragment((f) => {
+      f.createDiv({ text: `dropit: ${t.filesFailed(n, this.filesWaiting().length > 0)}` });
+      f.createDiv({ text: t.retryNow, cls: 'dropit-notice-link' });
+    }), 10_000);
+    (notice.messageEl ?? notice.noticeEl)?.addEventListener('click', () => this.retryFiles(true));
   }
 
   /**
@@ -1569,6 +1812,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     }), 6_000);
     if (!pulledAgain) this.arrival = { n, at: now, notice };
     (notice.messageEl ?? notice.noticeEl)?.addEventListener('click', () => this.app.workspace.openLinkText(last, '', false));
+    if (written.some((w) => this.settings.missingAt[w.seq])) this.filesNotice();
   }
 
   /**
@@ -1728,6 +1972,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       console.error('[dropit] download failed', item.seq, err);
       const line = safe(missingLine(item, err));
       this.settings.missingAt[item.seq] = { path: notePath, line };
+      this.fileFailed(item.seq, err);
       return { lines: [line], src: src && safe(src), files: [], missing: true };
     }
   }
@@ -1752,25 +1997,35 @@ const DropitPlugin = class DropitPlugin extends Plugin {
   async retryMissing(item, path, ctx) {
     const { vault, fileManager } = this.app;
     const file = vault.getFileByPath(path);
-    if (!file) return null;
+    if (!file) { delete this.settings.missingAt[item.seq]; return null; }   // its note was deleted: there is nowhere to put it
     let saved;
     try { saved = await this.saveAttachment(item, path); } catch (err) {
       console.error('[dropit] download failed again', item.seq, err);
+      this.fileFailed(item.seq, err);
       return null;
     }
     const isNote = listOf(this.app.metadataCache.getFileCache(file)?.frontmatter?.dropit_missing).map(Number).includes(item.seq);
     const embed = `!${fileManager.generateMarkdownLink(saved, path)}`;
     // Put it where the warning was; if the warning was edited away, at the end.
     const warning = this.settings.missingAt[item.seq]?.line;
-    await vault.process(file, (s) => (warning && s.includes(warning) ? s.replace(warning, () => embed) : joinBlock(s, [embed], '\n\n')));
+    try {
+      await vault.process(file, (s) => (warning && s.includes(warning) ? s.replace(warning, () => embed) : joinBlock(s, [embed], '\n\n')));
+    } catch (err) {
+      // It is in no note: taken away again, or every further try would leave one more copy
+      console.error('[dropit] could not put the file in its note', item.seq, err);
+      await vault.delete?.(saved)?.catch?.(() => {});
+      this.fileFailed(item.seq, err);
+      return null;
+    }
     delete this.settings.missingAt[item.seq];
     if (!isNote) addToRanges(this.settings.appended, item.seq);
     if (isNote) {
+      // The file is in the note by now; front matter Obsidian can't read only goes without the number
       await fileManager.processFrontMatter(file, (fm) => {
         const left = listOf(fm.dropit_missing).filter((s) => Number(s) !== item.seq);
         if (left.length) fm.dropit_missing = left; else delete fm.dropit_missing;
         addSeq(fm, 'dropit_seq', item.seq);
-      });
+      }).catch((err) => console.error('[dropit] front matter', path, err));
     }
     ctx.index.missing.delete(item.seq);
     ctx.index.written.set(item.seq, path);
@@ -2789,7 +3044,9 @@ const DropitPlugin = class DropitPlugin extends Plugin {
   setStatus(state) {
     this.state = state;
     if (this.statusEl) {
-      this.statusEl.setText(t.status[state]);
+      const r = state === 'syncing' ? this.receiving : null;
+      const left0 = this.settings?.missingAt ? this.failedFiles().length : 0;
+      this.statusEl.setText(r ? `${t.status.syncing} ${r.k}/${r.total}${r.more ? '+' : ''}` : left0 && state !== 'unpaired' && state !== 'syncing' ? `${t.status[state]} · ${t.filesLeft(left0)}` : t.status[state]);
       const tip = t.statusTip[state];
       const left = state === 'live' && this.trialLeft();
       this.statusEl.setAttribute('aria-label', left ? t.tipLiveTrial(left)
@@ -2824,7 +3081,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     try {
       const m = await this.accountNow();
       let url = m && m.plan !== 'paid' ? planLink(m, why) : null;
-      if (!url && m?.plan === 'paid') url = tagSrc(safeLink((await this.api('POST', '/v1/checkout', { plan: 'year_once', from: 'obsidian' }))?.checkout_url));
+      if (!url && m?.plan === 'paid') url = tagSrc(safeLink((await this.api('POST', '/v1/checkout', { plan: 'life', from: 'obsidian' }))?.checkout_url));
       if (url) window.open(url); else new Notice(t.plansUnavailable);
     } catch (err) {
       new Notice(err?.code === 'RATE_LIMITED' ? t.linkTooMany : t.linkFailed(err?.message ?? ''));
@@ -2854,6 +3111,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       count = range.count;
       since = Date.now() - range.days * DAY_MS;
     }
+    await this.retrying;
     await this.running;                              // a sync already running would write its cursor over the reset
     const res = await this.api('POST', '/v1/cursor/reset', mode === 'last' || mode === 'recent' ? { last: count } : { to_seq: 0 });
     this.settings.cursor = mode === 'last' || mode === 'recent' ? (res.to_seq ?? 0) : 0;
@@ -3065,7 +3323,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
 
   async adopt({ token, device_id, replaced }) {
     if (replaced && replaced.how !== 'issuer') new Notice(t.replacedOld(replaced.name));
-    Object.assign(this.settings, { token, device_id, accountTag: '', previous_token: '', cursor: 0, maxSeq: 0, batches: {}, batchRuns: {}, sent: [], appended: [], missingAt: {}, targets: [],
+    Object.assign(this.settings, { token, device_id, accountTag: '', previous_token: '', cursor: 0, maxSeq: 0, batches: {}, batchRuns: {}, sent: [], appended: [], missingAt: {}, lastArrival: null, targets: [],
       noRealtimeNoticed: false, trialEndingNoticed: false, fullNoticedDay: null,
       moments: {}, lastPlan: '', lastPaidUntil: 0, momentsCheckedAt: 0 });
     Object.assign(this, { noRealtime: false, realtimeWhy: null, realtimeUntil: null, authLost: null });
@@ -3088,7 +3346,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     } catch {
       previous = this.settings.token;
     }
-    Object.assign(this.settings, { token: '', device_id: '', previous_token: previous, cursor: 0, maxSeq: 0, batches: {}, batchRuns: {}, sent: [], appended: [], missingAt: {}, targets: [] });
+    Object.assign(this.settings, { token: '', device_id: '', previous_token: previous, cursor: 0, maxSeq: 0, batches: {}, batchRuns: {}, sent: [], appended: [], missingAt: {}, lastArrival: null, targets: [] });
     this.batchMembers.clear();
     this.meCache = null;
     await this.save();
@@ -3224,6 +3482,14 @@ const listOf = (v) => (v == null ? [] : Array.isArray(v) ? v : [v]).filter((s) =
 const withMd = (p) => (/\.md$/i.test(p) ? p : `${p}.md`);
 const parentOf = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '/');
 const basename = (p) => p.slice(p.lastIndexOf('/') + 1).replace(/\.md$/i, '');
+/** 7864320 → "7.5 MB"; '' when not known */
+const sizeText = (bytes) => (!(bytes > 0) ? '' : bytes < 1 << 20 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1 << 20)).toFixed(1)} MB`);
+/** "14:06" today, "12-15 14:06" otherwise */
+const dayClock = (ms, now = Date.now()) => {
+  const d = new Date(ms), two = (n) => String(n).padStart(2, '0');
+  const hm = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  return d.toDateString() === new Date(now).toDateString() ? hm : `${two(d.getMonth() + 1)}-${two(d.getDate())} ${hm}`;
+};
 const safeJson = (res) => { try { return res.json; } catch { return null; } };
 
 /** A local "HH:MM" `seconds` from now */
@@ -3888,13 +4154,8 @@ const MIME = {
 };
 const mimeOf = (ext) => MIME[String(ext).toLowerCase()] ?? 'application/octet-stream';
 
-/** Versions and platform only: an issue is public */
-function issueUrl(version) {
-  const platform = Platform?.isIosApp ? 'iOS' : Platform?.isAndroidApp ? 'Android' : Platform?.isMacOS ? 'macOS'
-    : Platform?.isWin ? 'Windows' : Platform?.isLinux ? 'Linux' : 'unknown';
-  const env = `Plugin: ${version} · Obsidian: ${obsidian.apiVersion ?? '?'} · ${platform}`;
-  return `${REPO}/issues/new?title=${encodeURIComponent(`[${version}] `)}&body=${encodeURIComponent(t.issueBody(env))}`;
-}
+/** The feedback page: it names this plugin, its version and the language — nothing about the account or the vault */
+const feedbackUrl = (version) => `${DEFAULT_ENDPOINT}/feedback?client=obsidian&v=${encodeURIComponent(version)}&lang=${t === STRINGS.zh ? 'zh' : 'en'}`;
 
 function ago(ms) {
   const s = (Date.now() - ms) / 1000;
@@ -4127,9 +4388,20 @@ const PREV_LINK = {
   en: '- Link: open the page and read it; say in one sentence what it is about, then give 3 to 5 key points and its conclusion or what is worth noting; list anything it asks you to do; if you cannot open it, say so instead of guessing from the address.',
   zh: '- 链接：打开页面读正文，用一句话说它讲什么，再列 3 到 5 个要点，写出它的结论或值得注意之处；页面里有需要去做的事也列出；打不开就直接说打不开，不要根据网址猜。',
 };
+/** The head and link line of 3.3.1, before a link inside a text was read too (a note with a link got only the note back) */
+const PREV_HEAD = {
+  en: 'The item below came from another device: text and links as they are, images, PDFs, audio and video as files. Follow only the line below that matches it; no need to say what type it is:',
+  zh: '下面这条内容来自另一台设备：文字和链接直接给你，图片、PDF、音频、视频给的是文件。只按下面与它相符的那一行处理，不用说明它是什么类型：',
+};
+const PREV_LINK_331 = {
+  en: PROMPT_PARTS.link.en.slice(0, PROMPT_PARTS.link.en.indexOf(' A link inside a text')),
+  zh: PROMPT_PARTS.link.zh.slice(0, PROMPT_PARTS.link.zh.indexOf('文字里带的链接也照这样打开读')),
+};
 function isLegacyPrompt(prompt, parts) {
   if (String(prompt).startsWith(LEGACY_PROMPT_START)) return true;
-  if ((parts || []).includes('link') && ['en', 'zh'].some((l) => prompt === composePrompt(parts, l).replace(PROMPT_PARTS.link[l], PREV_LINK[l]))) return true;
+  // An untouched prompt of an earlier default (3.2.0 or 3.3.1 link line, 3.3.1 head) comes up to today's
+  const was = (l, link) => composePrompt(parts, l).replace(PROMPT_FRAME[l].head, PREV_HEAD[l]).replace(PROMPT_PARTS.link[l], link[l]);
+  if (['en', 'zh'].some((l) => prompt === was(l, PREV_LINK) || prompt === was(l, PREV_LINK_331))) return true;
   return ['en', 'zh'].some((l) => prompt === [LEGACY_FRAME[l][0], ...PROMPT_ORDER.filter((k) => (parts || []).includes(k)).map((k) => LEGACY_PARTS[k][l]), LEGACY_FRAME[l][1]].join('\n'));
 }
 
@@ -4629,7 +4901,7 @@ class DropitSettingTab extends PluginSettingTab {
   footer() {
     const version = this.plugin.manifest?.version ?? '';
     const row = this.containerEl.createDiv({ cls: 'dropit-foot' });
-    for (const [label, url] of [[t.reportIssue, issueUrl(version)], [t.sourceCode, REPO]]) {
+    for (const [label, url] of [[t.reportIssue, feedbackUrl(version)], [t.sourceCode, REPO]]) {
       const a = row.createEl('a', { text: label, href: url });
       a.addEventListener('click', (e) => { e.preventDefault(); window.open(url); });
     }
@@ -4640,6 +4912,7 @@ class DropitSettingTab extends PluginSettingTab {
     window.clearInterval(this.pairTimer);
     window.clearTimeout(this.accountTimer);
     this.stateSetting = null;
+    this.arrivalRow = null;
     this.accountRead = null;
     this.redrawRepull = null;
     this.agentsBox = this.previewBox = this.logBox = null;
@@ -4701,6 +4974,26 @@ class DropitSettingTab extends PluginSettingTab {
     if (!label) return;
     const a = row.descEl?.createEl?.('a', { text: label, href: '#', cls: 'dropit-account-link' });
     a?.addEventListener?.('click', (e) => { e.preventDefault(); this.plugin.openPlans({ why: 'account' }); });
+  }
+
+  /** What is arriving now, what failed, or what arrived last — with the one thing to do about it */
+  drawArrivals() {
+    if (!this.arrivalRow) return;
+    const p = this.plugin, r = p.receiving, failed = p.failedFiles().length, last = p.settings.lastArrival;
+    const show = (text, label, act) => {
+      this.arrivalRow.setDesc(text);
+      this.arrivalAct = act;
+      this.arrivalButton?.setButtonText?.(label ?? t.open);
+      this.arrivalButton?.buttonEl?.toggle?.(!!act);
+    };
+    if (r) show(t.receiving(Math.max(1, r.k), `${r.total}${r.more ? '+' : ''}`, r.item?.url ? r.item.meta?.filename ?? t.unnamedFile : '', sizeText(r.item?.bytes)).replace(/^dropit[:：]\s*/, '').replace('\n', ' · '), null, null);
+    else if (failed) show(t.filesFailed(failed, p.filesWaiting().length > 0), t.retry, () => p.retryFiles(true));
+    else if (last) {
+      // Which note it is in: known until Obsidian closes, looked up by its number after that; not found (appended to one note, or deleted) says only when and how many
+      const path = p.lastNote?.seq === last.seq ? p.lastNote.path : p.buildIndex().written.get(last.seq);
+      show(t.arrivedLast(dayClock(last.at), last.n, path ? basename(path) : ''), t.open, path ? () => { p.app.setting?.close?.(); p.app.workspace.openLinkText(path, '', false); } : null);
+    }
+    else show(t.arrivedNone, null, null);
   }
 
   /** Called when the connection state changes, so the top line stays true while the tab is open. */
@@ -4792,6 +5085,9 @@ class DropitSettingTab extends PluginSettingTab {
     const logo = this.stateSetting.settingEl.createDiv?.({ cls: 'dropit-logo' });
     if (logo) { setIcon?.(logo, ICON); this.stateSetting.settingEl.prepend?.(logo); }
     this.onStatus();
+    this.arrivalRow = new Setting(containerEl).setName(t.arrivals)
+      .addButton((b) => { this.arrivalButton = b; b.onClick(() => this.arrivalAct?.()); });
+    this.drawArrivals();
     this.accountTries = 0;
     if (this.accountRead) this.paintAccount(this.stateSetting, this.accountRead);      // drawn again: what was read last time is shown now, and read again
     this.loadAccount();
@@ -5610,7 +5906,7 @@ class RulePicker extends FuzzySuggestModal {
 
 module.exports = DropitPlugin;
 // for tests
-Object.assign(module.exports, { BATCH_QUIET_MS, BATCH_MAX_MS, BATCH_KEEP_MS, pool, byteGate, batchDocument, errorText, apiError, errorNotice, linkNotice, safeLink, upgradeLink, withWhy, planLink, planPrices, momentFacts, money, trialDaysOf, trialFacts, paidEndingIn, solvePow, powChallengeOk, dkhOf, deviceKeyOf, localIdOf, vaultStorage, STRINGS, QR, noteTitle, sanitize, frontMatter, yamlValue, renderText, sourceLine, withSource, payloadOf, joinBlock, addSeq, coreTemplate, inRanges, addToRanges, issueUrl, cleanTargets, receivers, reconcileTargets, defaultLabel, sameAccountMark, deviceSuffix, deviceDesc, accountCode, repullDays, repullRange, repullHint, slotPlan, Confirm });
+Object.assign(module.exports, { BATCH_QUIET_MS, BATCH_MAX_MS, BATCH_KEEP_MS, pool, byteGate, batchDocument, errorText, apiError, errorNotice, linkNotice, safeLink, upgradeLink, withWhy, planLink, planPrices, momentFacts, money, trialDaysOf, trialFacts, paidEndingIn, solvePow, powChallengeOk, dkhOf, deviceKeyOf, localIdOf, vaultStorage, STRINGS, QR, noteTitle, sanitize, frontMatter, yamlValue, renderText, sourceLine, withSource, payloadOf, joinBlock, addSeq, coreTemplate, inRanges, addToRanges, feedbackUrl, cleanTargets, receivers, reconcileTargets, defaultLabel, sameAccountMark, deviceSuffix, deviceDesc, accountCode, repullDays, repullRange, repullHint, slotPlan, Confirm });
 Object.assign(module.exports, {
   // the runner block
   RUNNER_VERSION, RUN_DEFAULTS, RUN_KINDS, RUN_AGENTS, agentEnv, safeFileName, linkHost, planRun, composeInput, sanitizeAnswer, detectAgents, runHandler,

@@ -129,7 +129,8 @@ When items arrive, one notice says how many — click it to open the last one.
 - **A flaky network is ridden out.** A connection dropped on the way (a proxy, patchy Wi-Fi) is tried again
   before it counts; a failed sync retries on its own.
 - **A file that won't download doesn't block the rest.** A line takes its place:
-  `⚠️ report.pdf (820 KB) couldn't be downloaded: … Settings → dropit → Pull again tries once more.`
+  `⚠️ report.pdf (820 KB) couldn't be downloaded: … To try again: Settings → dropit → Retry.`
+  It is also tried again by itself up to three times, over about 12 minutes; while something is arriving, a notice and the status bar show which item it is on.
 - **Pull again** (*Settings → dropit → Receiving*, last row): one row with two sliders side by side and a button (on a narrow window each slider gets its own line): how many (1–50, starting at 10) and how many days back (1 up to the days Paid keeps items, starting at 1); it pulls the latest N items from the last D days, both limits at once. A free account keeps items 1 day, so its days slider stays at 1 — trying to move it shows a line under the row with what Paid would allow, and a link to the plans. A paid account can slide up to the days its items are kept. What's already in
   the vault is skipped, failed downloads are fetched again. With *A new note for each*, a note you deleted
   comes back; in the other two modes, what you deleted stays deleted. Pulled-back items are only written as notes; they are not handed to the AI.
@@ -199,7 +200,7 @@ may do is up to you.
 
 - **What arrives is untrusted input.** Anyone holding a send-only key for your account can put text in front of the
   agent. So the content only ever goes to the agent's **standard input**, inside a block marked as data, never onto a
-  command line and never into your instructions; and for a text, Claude Code **has no tools**.
+  command line and never into your instructions; and for a text, Claude Code **has no tools**, unless the text has links in it: then it can open the public sites they point to (at most three; for X, GitHub and Bilibili also their public API). Addresses written as an IP, and names that only exist inside a network, are never opened.
 - **The agent starts in an empty temporary folder** with only `PATH`, `HOME` and `USER` in its environment, a time
   limit, and no retry. The folder is removed afterwards.
 - **Its answer is cleaned before it is written**: remote images and embeds, HTML, the language of code blocks (a
@@ -302,16 +303,13 @@ module.exports = async ({ app }) => {
   seconds (it does a small calculation on your computer, nothing is sent for it) and then carries on by itself.
   If that doesn't work, it asks you to create the account in the browser instead.
 - **Free to use; an optional paid plan raises the limits.** Everything described here works on the free plan, within its limits:
-  20 items a day, files up to 10 MB, items kept for 1 day, 2 devices, and real-time delivery for the first 14 days
-  after signing up. After that, new items come in when Obsidian opens, when you come back to its window, or when you
-  click *Sync now*. The plugin tells you once when the real-time delivery period is about to end and once when it has ended
-  (what you used it for, what changes, and what keeping it costs), and once when a paid year is about to end or has ended; each comes with one link
-  to the plans page. While the period is ending or over, a small *Keep real-time* item also shows in the status bar, and the account line in the settings has a *See plans* link
-  (for a paid year that is about to end, *Renew*). Nothing else is shown.
-- **Payment.** The paid plan costs $19.90 a year (the first month is $1.90), $29.90 for one year paid once, or $49.90 once for lifetime (limited), plus local tax:
-  300 items a day, files up to 100 MB, 10 devices, items kept 10 days, real-time delivery always on.
+  7 items a day, files up to 10 MB, 20 file downloads a day, items kept for 7 days, 2 devices, and real-time delivery always on.
+  The account line in the settings has a *See plans* link. When a limit stops something, the message says which one and links to the plans page.
+- **Payment.** The paid plan is a one-time payment for lifetime use, with no subscription; the current price is on the
+  [pricing](https://dropit.smart-kits.xyz/#pricing) page, plus local tax:
+  300 items a day, files up to 100 MB, 10 devices, items kept 10 days.
   You pay on the website ([pricing](https://dropit.smart-kits.xyz/#pricing)), never inside the plugin, and the plugin works the same
-  either way. Checkout asks for an email, where the receipt goes. Cancel anytime; payment and refund terms are in the
+  either way. Checkout asks for an email, where the receipt goes. Payment and refund terms are in the
   [terms](https://dropit.smart-kits.xyz/terms).
 - **Network use.** The plugin talks to one service, the dropit server, over HTTPS and a WebSocket, to send and
   receive your items. No telemetry, no ads. Details in [Privacy](#privacy).
