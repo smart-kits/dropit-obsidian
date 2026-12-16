@@ -3786,6 +3786,45 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('a file that is gone is not tried again by itself', p.settings.missingAt[6]?.next === null, JSON.stringify(p.settings.missingAt[6]));
     ok('…nor counted as something to retry: the note says what happened', p.failedFiles().length === 0);
     for (let i = 0; i < 5; i++) { p.settings.missingAt[7] ??= { path: 'x', line: 'x' }; p.fileFailed(7, new Error('network')); }
+    {
+      // The file came, but its note can't be written: one copy at most, and not again a second later
+      const made = await makePlugin();
+      const one = blob(30, 'p.png');
+      const given30 = [[one]];
+      let up = false, gets = 0;
+      serve({ 'GET /v1/pull?after=29&limit=1': () => ({ json: { items: [one], has_more: false, next_after: 30 } }), 'GET /v1/pull': () => ({ json: { items: given30.shift() ?? [], has_more: false, next_after: 30 } }),
+        'GET /30': () => { gets++; return up ? { bytes: new Uint8Array([1]).buffer } : { status: 500 }; } });
+      await made.p.sync();
+      up = true;
+      const removed = [];
+      made.vault.delete = async (f) => { removed.push(f.path); made.files.delete(f.path); };
+      made.vault.process = async () => { throw new Error('read only'); };
+      await made.p.retryFiles(true);
+      const m30 = made.p.settings.missingAt[30];
+      ok('the note cannot be written: the copy is taken away, and the next try is minutes off, not at once', gets === 2 && removed.length === 1 && ![...made.files.keys()].some((k) => k.endsWith('.png')) && m30.next > Date.now() + 20_000, JSON.stringify([gets, removed, m30]));
+      // Its note is deleted meanwhile: nothing waits for it any more
+      made.files.delete(m30.path);
+      made.p.planFileRetry();
+      ok('its note was deleted: no timer, and arrival is confirmed again', made.p.filesWaiting().length === 0);
+      window.clearTimeout(made.p.fileRetryTimer);
+    }
+    {
+      // Another account in the middle of a retry: its item with the same number is not written into the old note
+      const made = await makePlugin();
+      await made.vault.create('old.md', 'warning');
+      made.p.settings.missingAt = { 40: { path: 'old.md', line: 'warning', tries: 1, next: Date.now() - 1 } };
+      made.p.api = async () => { made.p.settings.token = 'dk_other'; return { items: [blob(40, 'other.png')], has_more: false, next_after: 40 }; };
+      await made.p.retryFiles();
+      ok('the account changed while asking: nothing is written', made.files.get('old.md') === 'warning' && made.files.size === 1, JSON.stringify([...made.files.keys()]));
+      window.clearTimeout(made.p.fileRetryTimer);
+    }
+    {
+      const rule = { id: 'r', name: 'a', enabled: true, auto: true, agent: 'claude', mode: 'auto', kinds: ['text'], prompt: 'x' };
+      const made = await makePlugin({ agents: { consented: true, paused: false, handlers: [rule] } });
+      notices.length = 0;
+      made.p.tellTextLinks(); made.p.tellTextLinks();
+      ok('rules agreed to earlier: told once that links inside a text are opened now', notices.filter((x) => /links inside a text/.test(x)).length === 1, JSON.stringify(notices));
+    }
     ok('three more tries after the first failure, then only by hand', p.settings.missingAt[7].tries === 5 && p.settings.missingAt[7].next === null);
     p.settings.missingAt = { 9: { path: 'deleted.md', line: 'x' } };
     ok('a failed file whose note was deleted is not counted, and nothing is asked for it', p.failedFiles().length === 0);

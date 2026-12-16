@@ -200,7 +200,7 @@ may do is up to you.
 
 - **What arrives is untrusted input.** Anyone holding a send-only key for your account can put text in front of the
   agent. So the content only ever goes to the agent's **standard input**, inside a block marked as data, never onto a
-  command line and never into your instructions; and for a text, Claude Code **has no tools**, unless the text has links in it: then it can open those sites and nothing else.
+  command line and never into your instructions; and for a text, Claude Code **has no tools**, unless the text has links in it: then it can open the public sites they point to (at most three; for X, GitHub and Bilibili also their public API). Addresses written as an IP, and names that only exist inside a network, are never opened.
 - **The agent starts in an empty temporary folder** with only `PATH`, `HOME` and `USER` in its environment, a time
   limit, and no retry. The folder is removed afterwards.
 - **Its answer is cleaned before it is written**: remote images and embeds, HTML, the language of code blocks (a

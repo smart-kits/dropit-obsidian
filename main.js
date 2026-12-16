@@ -112,7 +112,7 @@ function narrowBatch(handler, item) {
 }
 
 /**
- * What an item needs from an agent, decided here and not by the rule: a text gets no tool (or the sites of the links in it), a link gets the one site it
+ * What an item needs from an agent, decided here and not by the rule: a text gets no tool (or the public sites of the links in it), a link gets the one site it
  * points to, a file gets only its own copy. A rule can still name a mode of its own ('think' | 'files' | 'web' | 'open');
  * 'open' is never picked here: it hands the agent everything the person's own setup allows, so only the person asks for it.
  */
@@ -154,18 +154,33 @@ function safeFileName(name, max = 80) {
   return (s || 'file').slice(0, max).trim();
 }
 
-/** The host of a link, only when it is a plain http(s) link without a login in it; else null */
+/**
+ * A site on the public internet, by its name. What arrives can be written by someone else, so a link in it must never send the agent to
+ * this machine, the home router or a company's inner network: no addresses (the URL parser turns every way of writing an IPv4 one into
+ * digits and dots), no names without a dot, no names that only mean something inside a network, and none of the services whose names
+ * resolve to whatever address is written in them. A public name can still be pointed at an inner address by whoever owns it; that is not checked.
+ */
+const INNER_TLD = new Set(['local', 'localhost', 'localdomain', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'arpa', 'test', 'invalid']);
+const ADDRESS_NAMES = /(^|\.)(nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|vcap\.me|traefik\.me)$/;
+function publicHost(host) {
+  const h = String(host).toLowerCase().replace(/\.$/, '');
+  if (h.length > 253 || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h)) return null;
+  const top = h.slice(h.lastIndexOf('.') + 1);
+  return /[a-z]/.test(top) && !INNER_TLD.has(top) && !ADDRESS_NAMES.test(h) ? h : null;
+}
+
+/** The host of a link, only when it is a plain http(s) link to a public site without a login in it; else null */
 function linkHost(text) {
   try {
     const u = new URL(String(text).trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     if (u.username || u.password || !u.hostname) return null;
-    return u.hostname.toLowerCase();
+    return publicHost(u.hostname);
   } catch { return null; }
 }
 
 /** The hosts of the plain http(s) links inside a text (a note with links in it), at most `max`, each once */
-function linkHostsIn(text, max = 5) {
+function linkHostsIn(text, max = 3) {
   const out = [];
   for (const m of String(text ?? '').matchAll(/https?:\/\/[^\s<>"'`）」』，。、]+/gi)) {
     const h = linkHost(m[0]);
@@ -494,6 +509,7 @@ const DEFAULTS = {
   targets: [],                   // device ids this vault sends to by default; empty = all of them, and the request carries no `to`
   appended: [],                  // seqs added to the append note or daily notes, as [first, last] ranges
   missingAt: {},                 // seq → { path, line, tries, next }: the warning written where a failed download goes, and when it is tried again
+  toldTextLinks: false,          // said once that rules now open the links inside a text
   lastArrival: null,             // { at, n, seq }: what the settings page says arrived last (not the note's name: it starts with the item's words)
   moments: {},                   // one-time notices already shown, as "<which>.<period>": the time; a notice never repeats within its period
   lastPlan: '',                  // the plan this account was last seen on: 'paid' → 'free' is what says Paid just ended
@@ -613,6 +629,7 @@ const STRINGS = {
     receiving: (k, total, name, size) => `dropit: receiving ${k} of ${total}${name ? `\n${name}${size ? ` (${size})` : ''}` : ''}`,
     filesFailed: (n, auto) => `${n} file${n === 1 ? '' : 's'} couldn't be downloaded.${auto ? ' It will be tried again automatically.' : ''}`,
     filesBack: (n) => `dropit: ${n} file${n === 1 ? '' : 's'} downloaded after another try`,
+    textLinks: 'dropit: your AI rules now also open the links inside a text, only on the public sites they point to. Rules are under Settings → dropit.',
     retryNow: 'Retry now', retry: 'Retry', open: 'Open',
     arrivals: 'Latest arrivals', arrivedLast: (time, n, note) => `Last: ${time}, ${n} item${n === 1 ? '' : 's'}${note ? `, in “${note}”` : ''}`, arrivedNone: 'Nothing received yet.',
     filesLeft: (n) => `${n} to retry`,
@@ -766,7 +783,7 @@ const STRINGS = {
       aiTip: 'New items are handed to the agent below, on this computer. dropit calls no model and keeps no key: the agent uses its own sign-in. Nothing runs until you turn this on.',
       agent: 'Agent',
       agentCustom: 'Custom command',
-      agentTipClaude: 'Checked on this version: a text gets no tools, or only the sites of the links in it; a link may open its one site, a file may read only its own copy.',
+      agentTipClaude: 'Checked on this version: a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy.',
       agentTipOther: 'Its arguments have not been checked here, so what it may do is up to you.',
       command: 'Command',
       commandTip: 'What dropit starts — no shell, and what arrived goes in on standard input, never into the command. Edit it to run the agent your way; Reset brings the default back. The automatic per-item permissions apply to the default Claude command only.',
@@ -782,7 +799,7 @@ const STRINGS = {
       customNoLimits: 'A custom command runs exactly as you wrote it; dropit adds no limits.',
       aiSettings: 'AI settings',
       fullAccess: 'Don’t limit the agent',
-      fullAccessTip: 'Advanced. Off (default): a text gets no tools, or only the sites of the links in it; a link can open its one site, a file can read its own copy. On: the agent may use everything your own Claude Code allows — going online, reading and writing files, running commands, skills, MCP servers — and dropit adds no limit. Read the warning first.',
+      fullAccessTip: 'Advanced. Off (default): a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy. On: the agent may use everything your own Claude Code allows — going online, reading and writing files, running commands, skills, MCP servers — and dropit adds no limit. Read the warning first.',
       keepOriginalTip: 'On: the note stays as received and the result goes into a new note beside it. Off: a received text or link becomes one note — what arrived (quoted), then the result. A file is always kept, with the result beside it.',
       tryButton: 'Try it',
       tryTip: 'Runs it once on the latest item you received, so you can see what comes out. Asks first.',
@@ -804,7 +821,7 @@ const STRINGS = {
     },
     agents: {
       ruleName: 'Auto',
-      noteClaude: 'Permissions are set per item: a text gets no tools, or only the sites of the links in it; a link can open its one site, a file can read only its own copy.',
+      noteClaude: 'Permissions are set per item: a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy.',
       failedAuto: (seq, why) => `dropit: couldn’t process #${seq} — ${why}`,
       kinds: { text: 'Text', url: 'Links', image: 'Images', video: 'Videos', file: 'Files' },
       modes: { think: 'Read the text only', files: 'Read this item’s files', web: 'Go online', open: 'No limits' },
@@ -986,6 +1003,7 @@ const STRINGS = {
     receiving: (k, total, name, size) => `dropit：正在接收 ${k}/${total}${name ? `\n${name}${size ? `（${size}）` : ''}` : ''}`,
     filesFailed: (n, auto) => `${n} 个文件没有下载成功。${auto ? '稍后会自动重试。' : ''}`,
     filesBack: (n) => `dropit：重试后下载成功 ${n} 个文件`,
+    textLinks: 'dropit：AI 规则现在也会打开文字里带的链接，只限链接指向的公开网站。规则在 设置 → dropit 里。',
     retryNow: '立即重试', retry: '重试', open: '打开',
     arrivals: '最近收到', arrivedLast: (time, n, note) => `上次：${time}，${n} 条${note ? `，在「${note}」` : ''}`, arrivedNone: '还没有收到过内容。',
     filesLeft: (n) => `${n} 个待重试`,
@@ -1144,7 +1162,7 @@ const STRINGS = {
       customNoLimits: '自定义命令按你写的原样运行，dropit 不加任何限制。',
       aiSettings: 'AI 设置',
       fullAccess: '不限制 agent',
-      fullAccessTip: '高级选项。关（默认）：文字没有工具（带链接时只能打开那些链接指向的网站），链接只能打开它指向的网站，文件只能读自己的副本。开：agent 可以使用你自己的 Claude Code 允许的一切——联网、读写文件、运行命令、技能、MCP 服务——dropit 不加任何限制。先读警告。',
+      fullAccessTip: '高级选项。关（默认）：文字没有工具；收到链接，或文字里带链接时，只能打开它们指向的公开网站（X、GitHub、B 站还会用对应的公开接口）；文件只能读自己的副本。开：agent 可以使用你自己的 Claude Code 允许的一切——联网、读写文件、运行命令、技能、MCP 服务——dropit 不加任何限制。先读警告。',
       keepOriginalTip: '开：收到的笔记保持原样，结果写成旁边的新笔记。关：收到的文字或链接变成一条笔记——先引用收到的内容，再写结果。文件始终保留，结果写在旁边。',
       tryButton: '试一下',
       tryTip: '拿收到的最新一条跑一次，看结果长什么样。跑之前会先确认。',
@@ -1166,7 +1184,7 @@ const STRINGS = {
     },
     agents: {
       ruleName: '自动处理',
-      noteClaude: '权限按每条内容分别给：文字没有任何工具，链接只能打开它指向的那一个网站，文件只能读它自己的副本。',
+      noteClaude: '权限按每条内容分别给：文字没有工具；收到链接，或文字里带链接时，只能打开它们指向的公开网站（X、GitHub、B 站还会用对应的公开接口）；文件只能读自己的副本。',
       failedAuto: (seq, why) => `dropit：没能处理 #${seq} —— ${why}`,
       kinds: { text: '文字', url: '链接', image: '图片', video: '视频', file: '文件' },
       modes: { think: '只读文字', files: '读这条内容的文件', web: '联网', open: '不限制' },
@@ -1423,6 +1441,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     await this.sync(false, { why: 'open' });
     // Notes deleted since: their files are not wanted any more
     for (const [seq, m] of Object.entries(this.settings.missingAt)) if (!this.app.vault.getFileByPath(m.path)) delete this.settings.missingAt[seq];
+    this.tellTextLinks();
     this.planFileRetry();                          // files that failed before Obsidian was closed
     if (Date.now() - (this.settings.endpointsCheckedAt ?? 0) > ENDPOINTS_CHECK_MS) this.refreshEndpoints();
     // The account's own state (Paid ending or ended): looked at when Obsidian opens, twice a day at most
@@ -1628,6 +1647,15 @@ const DropitPlugin = class DropitPlugin extends Plugin {
 
   // ── Files that failed to download ─────────────────────────────────────
 
+  /** Rules agreed to before 3.4.0 did not open links inside a text. Said once, before the first one does */
+  tellTextLinks() {
+    const A = this.settings.agents;
+    if (this.settings.toldTextLinks || !isDesktop()) return;
+    this.settings.toldTextLinks = true;
+    if (A?.consented && A.handlers?.some((r) => r.enabled && r.agent === 'claude' && (r.mode ?? 'auto') === 'auto' && r.kinds?.includes('text'))) new Notice(t.textLinks, 20_000);
+    this.save().catch(() => {});
+  }
+
   /** Failed files that will still be tried again by themselves */
   /**
    * Failed files there is still something to do about. Not one whose note was deleted (there is nowhere to put it), and not one the
@@ -1638,12 +1666,12 @@ const DropitPlugin = class DropitPlugin extends Plugin {
   }
 
   filesWaiting() {
-    return Object.entries(this.settings.missingAt).filter(([, m]) => m.next != null).map(([seq]) => Number(seq));
+    return this.failedFiles().filter((seq) => this.settings.missingAt[seq].next != null);
   }
 
   planFileRetry() {
     window.clearTimeout(this.fileRetryTimer);
-    const next = Math.min(...Object.values(this.settings.missingAt).map((m) => m.next ?? Infinity));
+    const next = Math.min(...this.filesWaiting().map((seq) => this.settings.missingAt[seq].next));   // Infinity when none
     if (!Number.isFinite(next) || this.unloaded || this.authLost) return;
     this.fileRetryTimer = window.setTimeout(() => this.retryFiles(), Math.max(1_000, next - Date.now()));
   }
@@ -1661,7 +1689,11 @@ const DropitPlugin = class DropitPlugin extends Plugin {
 
   /** Try failed files again: those whose time has come, or (`all`) every one, asked for by hand. Never beside a sync */
   retryFiles(all = false) {
-    this.retrying ??= this.retryFilesNow(all).catch((err) => console.error('[dropit] retry', err)).finally(() => {
+    this.retrying ??= this.retryFilesNow(all).catch((err) => {
+      console.error('[dropit] retry', err);
+      // Whatever went wrong, what was due must not be due again at once: that would download the same file every second
+      for (const m of Object.values(this.settings.missingAt)) if (m.next != null) m.next = Math.max(m.next, Date.now() + 60_000);
+    }).finally(() => {
       this.retrying = null;
       this.planFileRetry();
       this.tab?.drawArrivals?.();
@@ -1676,6 +1708,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     const due = Object.entries(this.settings.missingAt).filter(([seq, m]) => open.has(Number(seq)) && (all || (m.next != null && m.next <= Date.now() + 1_000))).map(([seq]) => Number(seq)).sort((a, b) => a - b);
     if (!due.length || !this.settings.token || this.unloaded) return;
     let back = 0;
+    const token = this.settings.token;
     const ctx = { index: this.buildIndex(), written: [], auto: [], noAuto: false };
     try {
       this.expect(due.length, false);
@@ -1692,6 +1725,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
           if (all) errorNotice(`dropit: ${err.message}`, err);
           break;
         }
+        if (this.settings.token !== token) return;        // another account now: its item of that number is not this one
         const item = page.items.find((x) => x.seq === seq);
         if (!item?.url) { this.fileFailed(seq, { status: 404 }); continue; }
         this.receivingNow(item);
@@ -1974,15 +2008,24 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     const embed = `!${fileManager.generateMarkdownLink(saved, path)}`;
     // Put it where the warning was; if the warning was edited away, at the end.
     const warning = this.settings.missingAt[item.seq]?.line;
-    await vault.process(file, (s) => (warning && s.includes(warning) ? s.replace(warning, () => embed) : joinBlock(s, [embed], '\n\n')));
+    try {
+      await vault.process(file, (s) => (warning && s.includes(warning) ? s.replace(warning, () => embed) : joinBlock(s, [embed], '\n\n')));
+    } catch (err) {
+      // It is in no note: taken away again, or every further try would leave one more copy
+      console.error('[dropit] could not put the file in its note', item.seq, err);
+      await vault.delete?.(saved)?.catch?.(() => {});
+      this.fileFailed(item.seq, err);
+      return null;
+    }
     delete this.settings.missingAt[item.seq];
     if (!isNote) addToRanges(this.settings.appended, item.seq);
     if (isNote) {
+      // The file is in the note by now; front matter Obsidian can't read only goes without the number
       await fileManager.processFrontMatter(file, (fm) => {
         const left = listOf(fm.dropit_missing).filter((s) => Number(s) !== item.seq);
         if (left.length) fm.dropit_missing = left; else delete fm.dropit_missing;
         addSeq(fm, 'dropit_seq', item.seq);
-      });
+      }).catch((err) => console.error('[dropit] front matter', path, err));
     }
     ctx.index.missing.delete(item.seq);
     ctx.index.written.set(item.seq, path);
