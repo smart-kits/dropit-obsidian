@@ -24,6 +24,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -121,6 +122,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -174,6 +176,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -192,7 +195,7 @@
           "url",
           "image"
         ],
-        "agent": "codex",
+        "agent": "grok",
         "mode": "think",
         "prompt": "P"
       },
@@ -276,6 +279,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -312,6 +316,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -353,6 +358,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -514,6 +520,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -548,6 +555,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -593,6 +601,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -633,6 +642,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -807,6 +817,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -827,7 +838,7 @@
           "video",
           "file"
         ],
-        "agent": "codex",
+        "agent": "grok",
         "mode": "open",
         "prompt": "P"
       },
@@ -887,6 +898,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -934,6 +946,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -977,6 +990,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -1033,6 +1047,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--tools",
           "",
           "--strict-mcp-config",
@@ -1115,6 +1130,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -1168,6 +1184,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -1225,6 +1242,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -1342,6 +1360,7 @@
         "argv": [
           "-p",
           "--safe-mode",
+          "--restricted",
           "--permission-mode",
           "dontAsk",
           "--tools",
@@ -1646,6 +1665,21 @@
   ],
   "sanitize": [
     {
+      "name": "an image after a backslash: one more backslash would bring it back",
+      "input": "\\![a[b]](https://a.example/x)",
+      "expect": "\\![a[b]](https://a.example/x)"
+    },
+    {
+      "name": "an image after two backslashes is still an image",
+      "input": "\\\\![a[b]](https://a.example/x)",
+      "expect": "\\\\\\![a[b]](https://a.example/x)"
+    },
+    {
+      "name": "a language with a backtick in it, after ~~~",
+      "input": "~~~dataviewjs x`\na\n~~~",
+      "expect": "~~~\na\n~~~"
+    },
+    {
       "name": "control, zero-width and bidi characters go",
       "input": "Hello\u0000 world​!‮",
       "expect": "Hello world!"
@@ -1793,6 +1827,10 @@
     }
   ],
   "fileNames": [
+    {
+      "input": ". .mcp.json",
+      "expect": "mcp.json"
+    },
     {
       "input": "a/b:c?.md",
       "expect": "a b c .md"

@@ -6,6 +6,13 @@
  */
 process.env.TZ = 'UTC';                        // note titles carry the local time
 const Module = require('node:module');
+// The count of runs and the claims live in the home folder, for the whole computer: the tests get one of their own
+const HOME = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'dropit-obs-test-'));
+process.env.HOME = HOME;
+process.env.USERPROFILE = HOME;
+const GUARD = require('node:path').join(HOME, '.config', 'dropit', 'agent');
+const freshGuard = () => require('node:fs').rmSync(GUARD, { recursive: true, force: true });
+const PHONE = { id: 'd_phone', name: 'Phone' };
 const orig = Module._load;
 let language;                                  // what the stubbed getLanguage() reports
 const notices = [];                            // every Notice the plugin shows
@@ -167,6 +174,7 @@ function makeVault() {
 
 /** A plugin that went through the real onload(), with its settings, a fresh vault, and a stub server. */
 async function makePlugin(settings = {}, stored, local = {}) {
+  freshGuard();
   const v = makeVault();
   const events = [];
   const ran = [];
@@ -177,7 +185,7 @@ async function makePlugin(settings = {}, stored, local = {}) {
     ...local,
   };
   const p = new DropitPlugin(app);
-  p.stored = stored ?? { token: 'dk_x', ...settings };
+  p.stored = stored === undefined ? { token: 'dk_x', ...settings } : stored;   // null: no data.json
   // Looking for agents asks the person's own shell: tests never do, and never find a real agent
   p.detect = async () => [{ id: 'claude', label: 'Claude Code', path: null, verified: 'Claude Code 2.1.301', modes: ['think', 'files', 'web'] },
     { id: 'codex', label: 'Codex CLI', path: null, verified: null, modes: [] }];
@@ -191,7 +199,7 @@ function serve(routes) {
   net = async (req) => {
     const method = req.method ?? 'GET';
     const { pathname, search, host } = new URL(req.url);
-    calls.push({ method, path: pathname + search, host, auth: req.headers?.authorization, body: req.body, contentType: req.contentType });
+    calls.push({ method, path: pathname + search, host, auth: req.headers?.authorization, body: req.body, contentType: req.contentType, headers: req.headers });
     const key = Object.keys(routes).find((k) => { const [m, p] = k.split(' '); return m === method && (pathname + search).startsWith(p); });
     if (!key) return { status: 404, json: { error: 'NOT_FOUND' } };
     const out = await routes[key](req.body && typeof req.body === 'string' ? JSON.parse(req.body) : req.body, pathname + search, host);
@@ -212,8 +220,8 @@ function pages(...batches) {
 }
 
 const AT = Date.parse('2026-09-17T08:00:00Z');
-const text = (seq, raw, extra = {}) => ({ seq, kind: 'text', source: 'cli', raw, created_at: AT, bytes: raw.length, meta: null, ...extra });
-const blob = (seq, filename, extra = {}) => ({ seq, kind: 'image', source: 'web', raw: '', url: `https://files.example/${seq}`, bytes: 2048,
+const text = (seq, raw, extra = {}) => ({ seq, device_id: PHONE.id, kind: 'text', source: 'cli', raw, created_at: AT, bytes: raw.length, meta: null, ...extra });
+const blob = (seq, filename, extra = {}) => ({ seq, device_id: PHONE.id, kind: 'image', source: 'web', raw: '', url: `https://files.example/${seq}`, bytes: 2048,
   created_at: AT, meta: { filename, mime: 'image/png' }, ...extra });
 const PNG = Buffer.from([137, 80, 78, 71]);
 const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a small Buffer shares Node's 8 KB pool
@@ -715,7 +723,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     serve({ 'GET /v1/me': () => ({ status: 401, json: { error: 'INVALID_TOKEN' } }) });
     let err;
     try { await p.api('GET', '/v1/me'); } catch (e) { err = e; }
-    ok('an error from the server is not a reason to switch', err?.code === 'INVALID_TOKEN' && /pair again/.test(err.message), err?.message);
+    ok('an error from the server is not a reason to switch', err?.code === 'INVALID_TOKEN' && /join again/.test(err.message), err?.message);
   }
 
   console.log('── Pull again ──');
@@ -1011,10 +1019,30 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       return path === '/v1/devices' ? { devices: [] } : {};
     };
     timers.length = 0;
+    ui.names.length = 0;
     gone.tab.display();
+    const S0 = DropitPlugin.STRINGS.en;
+    ok('…while nothing has said so, the page is the usual one', gone.tab.lost === false && !ui.names.includes(S0.haveCode));
     for (let i = 0; i < 5; i++) await settle();
-    ok('removed from the account: the account line says so and stops asking', asked === 1
-      && /removed/.test(gone.tab.stateSetting.desc) && !timers.some((ms) => [3_000, 10_000, 30_000].includes(ms)), `${asked} · ${gone.tab.stateSetting.desc} · ${JSON.stringify(timers)}`);
+    ok('removed from the account: the page asks once and stops', asked === 1 && gone.state === 'error' && /removed/.test(gone.error)
+      && !timers.some((ms) => [3_000, 10_000, 30_000].includes(ms)), `${asked} · ${gone.error} · ${JSON.stringify(timers)}`);
+    ok('…and turns into the way back in: a field for a pairing code, with what was set still there', gone.tab.lost === true
+      && ui.names.includes(S0.haveCode) && ui.names.includes(S0.create) && gone.settings.token === 'dk_x', JSON.stringify(ui.names.slice(-12)));
+    let drawn = 0;
+    const draw = gone.tab.display.bind(gone.tab);
+    gone.tab.display = () => { drawn++; draw(); };
+    gone.loseAuth('DEVICE_REVOKED');
+    ok('refused once more: the page is not drawn again under a code being typed', drawn === 0);
+    gone.authLost = null;
+    gone.tab.onAccess();
+    ok('the key works again: the usual page is back', drawn === 1 && gone.tab.lost === false);
+    let asks = 0;
+    gone.claimCode = async () => { asks++; };
+    gone.tab.joinNote = anything();
+    await gone.tab.join('  - ');
+    ok('joining without a code asks the service nothing', asks === 0);
+    await gone.tab.join('k7m 2qx');
+    ok('…with one, it does', asks === 1);
 
     // Coming back online re-reads it at once
     const q = (await makePlugin()).p;
@@ -1170,7 +1198,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       const bare = T.momentFacts({}, null, null, false);
       for (const kind of ['T2', 'T3', 'N']) {
         const r = S.moment(kind, rich), p = S.moment(kind, plain), b = S.moment(kind, bare);
-        ok(`${lang}/${kind}: the fuller sentence says items, devices and what Paid adds`, /41/.test(r) && /2/.test(r) && /300/.test(r) && /100/.test(r) && /10/.test(r), r);
+        ok(`${lang}/${kind}: the fuller sentence says items and what Paid adds, not a count of devices`, /41/.test(r) && !/2 devices|2 台设备/.test(r) && /300/.test(r) && /100/.test(r) && /10/.test(r), r);
         ok(`${lang}/${kind}: little to show: no counts and no list of perks`, !/41|300|100/.test(p) && !/ 3 /.test(p), p);
         ok(`${lang}/${kind}: nothing known: no number at all`, !/\d/.test(b.replace('不到 1 天', '')), b);
         ok(`${lang}/${kind}: one name for it, nothing about storing or backing up`, /real-time delivery|实时送达/i.test(r) && !/push|推送|后台接收|storage|存储|备份|云盘/i.test(r + p + b), r);
@@ -1190,7 +1218,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       p.realtimeUntil = Date.now() - 1000;
       notices.length = 0;
       await p.stopRealtime('trial_over', undefined, Object.assign(new Error('over'), { data: { reason: 'trial_over' } }));
-      ok('T3: says it ended, and what the account had', notices.length === 1 && /trial has ended/.test(notices[0]) && /41 items/.test(notices[0]) && /2 devices/.test(notices[0]) && /In these 1[34] days/.test(notices[0]), JSON.stringify(notices));
+      ok('T3: says it ended, and what the account had', notices.length === 1 && /trial has ended/.test(notices[0]) && /41 items/.test(notices[0]) && !/devices/.test(notices[0]) && /In these 1[34] days/.test(notices[0]), JSON.stringify(notices));
       ok('T3: the link opens the plans (no buy=), says why, is tagged with this client, and stands on its own', lastNotice.m.links.length === 1 && lastNotice.m.links[0].href === 'https://dropit.example/upgrade?u=1&s=2&why=realtime&src=obsidian' && lastNotice.m.links[0].text === 'Keep real-time delivery', JSON.stringify(lastNotice.m.links));
       ok('T3: the notice is remembered per period in the settings', Object.keys(p.stored.moments).some((k) => k.startsWith('T3.')), JSON.stringify(p.stored.moments));
       await p.stopRealtime('trial_over', undefined, null);
@@ -1515,13 +1543,13 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     const kept = JSON.parse(browser.get('vaultR-dropit-device-id'));
     ok('the id is not in the plugin\'s settings or data.json', !JSON.stringify(first.p.settings).includes(kept) && !JSON.stringify(first.p.stored).includes(kept),
       JSON.stringify(first.p.stored));
-    const again = await makePlugin({}, {}, reinstall);          // data.json gone: no token, no previous_token
+    const again = await makePlugin({}, null, reinstall);        // data.json gone
     let claimedAgain;
     serve({ 'POST /v1/pair/claim': (body) => { claimedAgain = body; return { json: { token: 'dk_r2', device_id: 'd_r2', replaced: { device_id: 'd_r1', name: 'Obsidian', how: 'key' } } }; },
       'GET /v1/pull': pages([]) });
     await again.p.claimCode('abc123');
-    ok('reinstalled: pairing again sends the same key, with no old token', claimedAgain?.device_key === sent?.device_key && /^[0-9a-f]{64}$/.test(sent?.device_key ?? '')
-      && !claimedAgain.previous_token, JSON.stringify([sent, claimedAgain]));
+    ok('reinstalled: pairing again sends the same key, and takes its earlier place', claimedAgain?.device_key === sent?.device_key && /^[0-9a-f]{64}$/.test(sent?.device_key ?? '')
+      && claimedAgain.previous_token === 'dk_r1', JSON.stringify([sent, claimedAgain]));
 
     // The audit flagged reading the computer's identity: none of it is read any more
     const src = require('node:fs').readFileSync(require.resolve('./main.js'), 'utf8');
@@ -1559,6 +1587,83 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     serve({ 'GET /v1/me': () => ({ status: 403, json: { error: 'DEVICE_REVOKED', reason: 'replaced' } }) });
     const err = await r.api('GET', '/v1/me').catch((e) => e);
     ok('DEVICE_REVOKED + replaced reads as "paired again", not "removed"', /paired again/.test(err.message), err.message);
+  }
+
+  console.log('── The sign-in stays on this device, outside the vault ──');
+  {
+    const { signinOf } = DropitPlugin;
+    const sameDeep = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const device = () => {
+      const m = new Map();
+      return { m, appId: 'v', loadLocalStorage: (k) => (m.has(k) ? JSON.parse(m.get(k)) : null), saveLocalStorage: (k, v) => { if (v == null) m.delete(k); else m.set(k, JSON.stringify(v)); } };
+    };
+    const claim = (token, id) => ({ 'POST /v1/pair/claim': () => ({ json: { token, device_id: id } }), 'GET /v1/pull': pages([]) });
+    const inFile = (p) => JSON.stringify(p.stored);
+
+    const one = device();
+    const { p } = await makePlugin({}, {}, one);
+    serve(claim('dk_one', 'd_one'));
+    await p.claimCode('abc123');
+    ok('paired: data.json holds no key and no device id', p.settings.token === 'dk_one' && !/dk_one|d_one/.test(inFile(p)), inFile(p));
+    ok('…they are in this device\'s storage', sameDeep(signinOf(one), { token: 'dk_one', device_id: 'd_one', previous_token: '', cursor: p.settings.cursor }), JSON.stringify([...one.m]));
+    p.settings.cursor = 41;
+    await p.save();
+    const { p: later } = await makePlugin({}, p.stored, one);
+    ok('Obsidian started again: still signed in, from where it was', later.settings.token === 'dk_one' && later.settings.device_id === 'd_one' && later.settings.cursor === 41);
+
+    // The vault is synced with data.json to a second computer
+    const two = device();
+    const { p: copy } = await makePlugin({}, JSON.parse(inFile(p)), two);
+    ok('a synced copy of the vault is not signed in as the same device', copy.settings.token === '' && copy.settings.device_id === '');
+    serve(claim('dk_two', 'd_two'));
+    await copy.claimCode('abc123');
+    copy.settings.cursor = 7;
+    await copy.save();
+    const { p: copyLater } = await makePlugin({}, JSON.parse(inFile(p)), two);      // the first one's data.json came over again
+    ok('…paired, it keeps its own key and its own place in what it received', copyLater.settings.token === 'dk_two' && copyLater.settings.cursor === 7, JSON.stringify([copyLater.settings.token, copyLater.settings.cursor]));
+
+    // Installed again: data.json is gone
+    const { p: fresh } = await makePlugin({}, null, one);
+    ok('installed again: to be paired again, not everything received twice', !fresh.settings.token && fresh.settings.previous_token === 'dk_one' && fresh.settings.cursor === 0);
+
+    // From an earlier version: the key in data.json stays, as other copies may be signed in through it
+    const old = device();
+    const { p: was } = await makePlugin({}, { token: 'dk_was', device_id: 'd_was', cursor: 5 }, old);
+    await was.save();
+    ok('signed in by an earlier version: nothing changes until it is paired again', was.stored.token === 'dk_was' && !signinOf(old));
+    let claimed;
+    serve({ ...claim('dk_now', 'd_now'), 'POST /v1/pair/claim': (b) => { claimed = b; return { json: { token: 'dk_now', device_id: 'd_now' } }; } });
+    await was.claimCode('abc123');
+    ok('…paired again: the key leaves data.json', claimed.previous_token === 'dk_was' && !/dk_/.test(inFile(was)) && signinOf(old).token === 'dk_now', inFile(was));
+
+    serve({ 'DELETE /v1/devices/': () => ({ json: { ok: true } }) });
+    await was.unpair();
+    ok('signed out: gone from here too', !old.m.has('dropit-signin') && !/dk_/.test(inFile(was)));
+
+    // …or moved with one press, without pairing again
+    const mv = device();
+    const { p: m } = await makePlugin({}, { token: 'dk_mv', device_id: 'd_mv', cursor: 9 }, mv);
+    ok('the settings can offer to move it out of the vault', m.signinInVault() === true);
+    ok('…moved: the same sign-in and place, and no key in data.json', await m.moveSignin() && m.settings.token === 'dk_mv' && !/dk_/.test(inFile(m)) && signinOf(mv).token === 'dk_mv' && signinOf(mv).cursor === 9 && !m.signinInVault(), inFile(m));
+    const { p: dead } = await makePlugin({}, { token: 'dk_dd', device_id: 'd_dd' }, { appId: 'x', loadLocalStorage: () => null, saveLocalStorage: () => {} });
+    ok('…with nowhere to move it: nothing changes', await dead.moveSignin() === false && dead.stored.token === 'dk_dd' && dead.settings.token === 'dk_dd');
+
+    // Storage that does not keep what it is given: the sign-in is not lost
+    const { p: q } = await makePlugin({}, {}, { appId: 'x', loadLocalStorage: () => null, saveLocalStorage: () => {} });
+    serve(claim('dk_q', 'd_q'));
+    await q.claimCode('abc123');
+    ok('nowhere else to keep it: in data.json, as before', q.stored.token === 'dk_q');
+
+    // A key in data.json: on a computer only the person's own user may read the file
+    const fs = require('node:fs'), path = require('node:path');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'dropit-lock-')), file = path.join(dir, 'data.json');
+    fs.writeFileSync(file, '{}'); fs.chmodSync(file, 0o644);
+    const { p: l } = await makePlugin({ token: 'dk_l' });
+    l.manifest.dir = 'x';
+    l.app.vault.adapter = { ...(l.app.vault.adapter ?? {}), getFullPath: () => file };
+    await l.save();
+    ok('data.json with a key in it: closed to the computer\'s other users', (fs.statSync(file).mode & 0o777) === 0o600, (fs.statSync(file).mode & 0o777).toString(8));
+    fs.rmSync(dir, { recursive: true });
   }
 
   console.log('── The directory takes the manifest as is ──');
@@ -1655,6 +1760,8 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('a long Chinese file name fits 200 bytes (Android allows 255) and keeps .pdf', new TextEncoder().encode(zh).byteLength <= 200 && zh.endsWith('.pdf'), zh.slice(-6));
     ok('names Windows keeps for devices get a prefix', sanitize('CON.png') === '_CON.png' && sanitize('nul') === '_nul', sanitize('CON.png'));
     ok('no dots or spaces at the end (Windows drops them)', sanitize('notes. . .') === 'notes', JSON.stringify(sanitize('notes. . .')));
+    ok('a name that starts with a dot is a hidden file Obsidian does not list: it gets a prefix', sanitize('.env.txt') === '_.env.txt' && sanitize('.hidden') === '_.hidden'
+      && sanitize('../../evil:name?.txt') === '_.._.._evil_name_.txt' && sanitize('...') === 'file', `${sanitize('.env.txt')} ${sanitize('../../evil:name?.txt')} ${sanitize('...')}`);
     ok('an ordinary name is unchanged', sanitize('IMG_1587.jpg') === 'IMG_1587.jpg');
   }
 
@@ -1894,7 +2001,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
    *  The source is kept by default here, so an answer is a separate note; the tests of the one-note way say so. */
   const fakeRule = (extra = {}) => ({ id: 'r1', name: 'Fake', enabled: true, auto: true, agent: 'custom', argv: [process.execPath, FAKE],
     kinds: ['text', 'url', 'image'], mode: 'think', prompt: 'Do the thing.', keepSource: true, ...extra });
-  const agentsOf = (rules, extra = {}) => ({ agents: { v: 1, consented: true, paused: false, handlers: rules, ...extra } });
+  const agentsOf = (rules, extra = {}) => ({ agents: { v: 1, consented: true, paused: false, devices: [PHONE], handlers: rules, ...extra } });
   const LONG = 'The supplier meeting is on Thursday at three, bring last quarter quotes and send the minutes to legal before Friday.';
   const resultsIn = (files) => [...files.keys()].filter((k) => k.includes(' · '));
   const notesIn = (files) => [...files.keys()].filter((k) => k.endsWith('.md') && !k.includes(' · '));
@@ -1903,7 +2010,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
   /** What detection finds on the machine in these tests: claude with its checked modes, codex and pi unchecked, two absent */
   const FOUND = [
     { id: 'claude', label: 'Claude Code', path: '/fake/bin/claude', verified: 'Claude Code 2.1.301', modes: ['think', 'files', 'web'] },
-    { id: 'codex', label: 'Codex CLI', path: '/fake/bin/codex', verified: null, modes: [] },
+    { id: 'codex', label: 'Codex CLI', path: '/fake/bin/codex', verified: 'Codex CLI 0.144.1', modes: ['think', 'files', 'web'] },
     { id: 'grok', label: 'Grok CLI', path: null, verified: null, modes: [] },
     { id: 'gemini', label: 'Gemini CLI', path: null, verified: null, modes: [] },
     { id: 'pi', label: 'Pi', path: '/fake/bin/pi', verified: null, modes: [] },
@@ -1932,8 +2039,8 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     for (const c of VECTORS.env) ok(`runner env: ${c.name}`, same(X.agentEnv(c.bin, c.base), c.expect));
     for (const c of VECTORS.fileNames) ok(`runner file name: ${JSON.stringify(c.input).slice(0, 30)}`, X.safeFileName(c.input) === c.expect);
     for (const c of VECTORS.linkHost) ok(`runner link host: ${c.input}`, X.linkHost(c.input) === c.expect);
-    ok('claude is the only agent with checked settings', Object.keys(X.RUN_AGENTS.claude.modes).join() === 'think,files,web,open'
-      && ['codex', 'grok', 'gemini', 'pi'].every((id) => Object.keys(X.RUN_AGENTS[id].modes).length === 0 && X.RUN_AGENTS[id].verified === null));
+    ok('claude, codex and agy have checked settings, the rest none', Object.keys(X.RUN_AGENTS.claude.modes).join() === 'think,files,web,open'
+      && Object.keys(X.RUN_AGENTS.codex.modes).join() === 'think,files,web' && Object.keys(X.RUN_AGENTS.agy.modes).join() === 'think,files' && ['grok', 'gemini', 'pi'].every((id) => Object.keys(X.RUN_AGENTS[id].modes).length === 0 && X.RUN_AGENTS[id].verified === null));
     // Full access: only a rule that asks for it gets it, it survives saving and upgrading, and a changed agent or command drops it
     ok('open mode: the rule keeps it through cleaning and upgrading', X.upgradeRule(X.cleanRule({ id: 'r1', name: 'a', agent: 'claude', mode: 'open', kinds: ['text'] })).mode === 'open');
     ok('open mode: a made-up mode becomes auto', X.cleanRule({ id: 'r1', name: 'a', agent: 'claude', mode: 'sudo', kinds: ['text'] }).mode === 'auto');
@@ -1955,7 +2062,12 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       ok(`the link line: a 3.2.0 default prompt (${l}) becomes today's`, prev !== fresh && (() => { const up = X.upgradeRule({ agent: 'claude', mode: 'auto', parts, prompt: prev }).prompt; return up !== prev && up.includes('api.fxtwitter.com'); })());   // written in the language the plugin is in now, as every earlier upgrade was
       ok(`the link line: a prompt the person edited (${l}) is left alone`, X.upgradeRule({ agent: 'claude', mode: 'auto', parts, prompt: prev + ' mine' }).prompt === prev + ' mine');
     }
-    ok('the agents looked for are the five, in this order', Object.keys(X.RUN_AGENTS).join() === 'claude,codex,grok,gemini,pi');
+    ok('the agents looked for are the six, in this order', Object.keys(X.RUN_AGENTS).join() === 'claude,codex,agy,grok,gemini,pi');
+    ok('a rule still on the command once suggested for Codex moves to the checked settings; an edited one is left alone', (() => {
+      const was = { name: 'a', agent: 'custom', pick: 'codex', kinds: ['text'], argv: ['/fake/bin/codex', 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral'] };
+      const [now] = X.normalizeAgents({ handlers: [was] }).handlers; const [mine] = X.normalizeAgents({ handlers: [{ ...was, argv: [...was.argv, '--full-auto'] }] }).handlers;
+      return now.agent === 'codex' && !('argv' in now) && now.mode === 'auto' && mine.agent === 'custom' && mine.argv.length === 7;
+    })());
     ok('the words of the rule and the document: the same as in the command line tool', X.composePrompt(['sum', 'ocr'], 'en').split('\n').length === 4
       && same(X.kindsFor(['ocr']), ['image', 'file']) && X.modeFor({}, { kind: 'url' }) === 'web'
       && X.resultDocument({ kind: 'text', text: 'a' }, '', 'b') === '> a\n\n---\n\nb\n'
@@ -1967,6 +2079,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
 
   console.log('── Auto-processing: Node is only reached for on the desktop ──');
   {
+    nodeLoads.length = 0;
     DropitPlugin = loadPlugin('en');
     ok('loading main.js asks for no Node module at all', nodeLoads.length === 0 || nodeLoads.every((m) => m === 'obsidian'), nodeLoads.join());
     nodeLoads.length = 0;
@@ -2014,10 +2127,10 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
   console.log('── Auto-processing: the rule and its settings ──');
   {
     const none = X.normalizeAgents(undefined);
-    ok('default: version 1, not confirmed, not paused, no rule', same(none, { v: 1, consented: false, paused: false, recent: 3, handlers: [] }), JSON.stringify(none));
+    ok('default: version 1, not confirmed, not paused, no rule', same(none, { v: 1, consented: false, paused: false, devices: null, recent: 3, handlers: [] }), JSON.stringify(none));
     ok('junk is cleaned: unknown fields dropped, kinds limited to the five, numbers repaired, the permission per item by default', (() => {
       const r = X.cleanRule({ id: 'a', name: ' N ', enabled: 1, auto: true, agent: 'claude', kinds: ['text', 'bogus', 'text', 'url'], mode: 'nonsense', prompt: 7, timeoutSec: -3, maxChars: 'x', evil: 'drop me', minChars: '' });
-      return same(r, { id: 'a', name: 'N', enabled: false, auto: true, agent: 'claude', kinds: ['text', 'url'], mode: 'auto', parts: [], keepSource: false, prompt: '7', timeoutSec: 120, maxChars: 20000, maxFileMB: 10 });
+      return same(r, { id: 'a', name: 'N', enabled: false, auto: true, agent: 'claude', kinds: ['text', 'url'], mode: 'auto', parts: [], keepSource: false, reply: false, prompt: '7', timeoutSec: 120, maxChars: 20000, maxFileMB: 10 });
     })(), JSON.stringify(X.cleanRule({ id: 'a', kinds: ['x'] })));
     ok('minChars is only kept when set', X.cleanRule({ name: 'x', minChars: '12' }).minChars === 12 && !('minChars' in X.cleanRule({ name: 'x', minChars: '' })) && !('minChars' in X.cleanRule({ name: 'x', minChars: 0 })));
     ok('a custom command keeps its argument list, and any permission the person named', (() => {
@@ -2034,8 +2147,8 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('a record of runs is not part of what is stored', !('log' in X.normalizeAgents({ log: [{ at: 1 }] })));
 
     ok('recent: 3 by default, 0 and up to 1000 kept, anything else back to 3', [undefined, 0, 7, 1000, 1001, -1, 2.5, '5'].map((v) => X.normalizeAgents({ recent: v }).recent).join() === '3,0,7,1000,3,3,3,3');
-    ok('a model is kept only for claude and only when it is a plain model name', X.cleanRule({ name: 'm', agent: 'claude', model: ' sonnet ' }).model === 'sonnet'
-      && !('model' in X.cleanRule({ name: 'm', agent: 'claude', model: '--evil x' })) && !('model' in X.cleanRule({ name: 'm', agent: 'codex', model: 'sonnet' })) && !('model' in X.cleanRule({ name: 'm', agent: 'claude', model: '' })));
+    ok('a model is kept only for a checked agent and only when it is a plain model name', X.cleanRule({ name: 'm', agent: 'claude', model: ' sonnet ' }).model === 'sonnet'
+      && !('model' in X.cleanRule({ name: 'm', agent: 'claude', model: '--evil x' })) && X.cleanRule({ name: 'm', agent: 'codex', model: 'gpt-5.6' }).model === 'gpt-5.6' && !('model' in X.cleanRule({ name: 'm', agent: 'grok', model: 'x' })) && !('model' in X.cleanRule({ name: 'm', agent: 'claude', model: '' })));
     {
       const { p: bp } = await makePlugin(agentsOf([fakeRule()], { consented: true }));
       const seen = [];
@@ -2075,8 +2188,8 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('the prompt is the frame and the four lines', r.prompt === X.composePrompt(['ocr', 'audio', 'link', 'sum'], 'en'), r.prompt);
     ok('defaults: 120 s, 20000 characters, 10 MB, and no minimum length', r.timeoutSec === 120 && r.maxChars === 20000 && r.maxFileMB === 10 && !('minChars' in r));
     ok('a rule survives being stored', same(X.cleanRule(r), r));
-    const cx = X.newRule('codex', ['/fake/bin/codex', 'exec'], ['sum']);
-    ok('an agent with no checked settings is a command of the person\'s own, and remembers what was picked', cx.agent === 'custom' && same(cx.argv, ['/fake/bin/codex', 'exec']) && cx.pick === 'codex' && same(cx.kinds, ['text']));
+    const cx = X.newRule('grok', ['/fake/bin/grok', '-p'], ['sum']);
+    ok('an agent with no checked settings is a command of the person\'s own, and remembers what was picked', cx.agent === 'custom' && same(cx.argv, ['/fake/bin/grok', '-p']) && cx.pick === 'grok' && same(cx.kinds, ['text']));
     DropitPlugin = loadPlugin('zh');
     const zh = X.newRule('claude', null, ALL, false, 'zh');
     ok('made in Chinese, it carries the Chinese words', zh.name === '自动处理' && zh.prompt === X.composePrompt(['ocr', 'audio', 'link', 'sum'], 'zh'), zh.prompt);
@@ -2092,8 +2205,9 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('the parts keep their order', same(q.parts, ['ocr', 'audio', 'sum']));
     // picking the command
     const k = X.newRule('claude', null, ALL, false, 'en');
+    k.model = 'sonnet';
     X.pickAgent(k, 'codex', FOUND);
-    ok('picking an agent with no checked settings: a command of the person\'s own, started from its help\'s arguments', k.agent === 'custom' && k.pick === 'codex' && same(k.argv, ['/fake/bin/codex', 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral']), JSON.stringify(k));
+    ok('picking Codex: its own agent with the checked settings, and the model of the one before is gone', k.agent === 'codex' && k.pick === 'codex' && !('argv' in k) && !('model' in k), JSON.stringify(k));
     X.pickAgent(k, 'pi', FOUND);
     ok('Pi starts with no tools', same(k.argv, ['/fake/bin/pi', '-p', '--no-tools']));
     X.pickAgent(k, 'claude', FOUND);
@@ -2102,14 +2216,15 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('picking a command of one\'s own: an empty command to fill in', k.agent === 'custom' && k.pick === 'custom' && same(k.argv, []));
     const note = (pick) => { const rr = X.newRule('claude', null, ALL, false, 'en'); X.pickAgent(rr, pick, FOUND); return rr; };
     ok('the first agent found with checked settings is what a new rule starts from', same(await X.defaultPick({ detect: async () => FOUND }), ['claude', null, ALL]));
-    ok('…else the first found at all, as a command of one\'s own', same(await X.defaultPick({ detect: async () => FOUND.filter((x) => x.id !== 'claude') }), ['codex', ['/fake/bin/codex', 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral'], ALL]));
+    ok('…the next one when Claude Code is not there', same(await X.defaultPick({ detect: async () => FOUND.filter((x) => x.id !== 'claude') }), ['codex', null, ALL]));
+    ok('…else the first found at all, as a command of one\'s own', same(await X.defaultPick({ detect: async () => FOUND.filter((x) => x.id === 'pi') }), ['pi', ['/fake/bin/pi', '-p', '--no-tools'], ALL]));
     ok('…else a command to write', same(await X.defaultPick({ detect: async () => [] }), ['custom', [], ALL]) && note('claude').agent === 'claude');
   }
 
   console.log('── Auto-processing: when it runs, and when it does not ──');
   {
     const run = async (agents, item = text(310, LONG), mode = 'note') => {
-      const made = await makePlugin({ mode, ...agentsOf([fakeRule()]), ...(agents ? { agents: { v: 1, consented: true, paused: false, handlers: [fakeRule()], ...agents } } : {}) });
+      const made = await makePlugin({ mode, ...agentsOf([fakeRule()]), ...(agents ? { agents: { v: 1, consented: true, paused: false, devices: [PHONE], handlers: [fakeRule()], ...agents } } : {}) });
       serve({ 'GET /v1/pull': pages([item]) });
       await made.p.sync(false);
       await made.p.hookQueue;
@@ -2135,6 +2250,44 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('a failing agent never stops the item arriving: the run says why', [...exited.files.keys()].some((k) => k.startsWith('Inbox/09-17 08.00')) && resultsIn(exited.files).length === 0
       && exited.p.runs[0]?.why === 'exit:3' && /boom/.test(exited.p.runs[0].detail) && exited.p.settings.cursor === 310, JSON.stringify(exited.p.runs));
     ok('…and it is said on screen, once', notices.filter((n) => /couldn’t process #310/.test(n)).length === 1, notices.join('|'));
+    // The reason is left at the item: one line, the item itself untouched, nothing the agent printed
+    const failNote = [...exited.files.entries()].find(([k]) => k.startsWith('Inbox/09-17 08.00'));
+    const failLine = (x) => String(x).split('\n').filter((l) => l.startsWith('⚠️ Not processed by the AI: '));
+    ok('…and in its note, under what arrived: why, and how to run it', failLine(failNote[1]).length === 1 && /exit 3/.test(failNote[1]) && /Process this note with/.test(failNote[1])
+      && failNote[1].includes(LONG) && failNote[1].indexOf(LONG) < failNote[1].indexOf('⚠️') && !/boom/.test(failNote[1]), failNote[1]);
+    exited.p.app.metadataCache.getFileCache = () => ({ frontmatter: { dropit_seq: 310, kind: 'text' } });
+    const again = await exited.p.payloadOfNote(exited.p.app.vault.getFileByPath(failNote[0]));
+    ok('…run by hand, the line is not part of what is handed over', again.text === LONG, again.text);
+    await exited.p.processWith(fakeRule({ prompt: 'MODE:fail' }), again, { manual: true });
+    ok('…by hand and failed again: the note still says it once', failLine(exited.files.get(failNote[0])).length === 1);
+    await exited.p.processWith(fakeRule(), again, { manual: true });
+    ok('…by hand and done: the line goes, the rest stays', failLine(exited.files.get(failNote[0])).length === 0 && exited.files.get(failNote[0]).includes(LONG), exited.files.get(failNote[0]));
+    const skipped = await run({ handlers: [fakeRule({ minChars: 500 })] });
+    ok('left out by a setting: nothing is written about it', ![...skipped.files.values()].some((x) => failLine(x).length));
+
+    // A note shared with others: right under the item it is about
+    const shared = await makePlugin({ mode: 'append', appendPath: 'Inbox.md', ...agentsOf([fakeRule({ prompt: 'MODE:fail' })], { recent: 0 }) });
+    serve({ 'GET /v1/pull': pages([text(390, 'first of two'), text(391, 'second of two')]) });
+    await shared.p.sync(false);
+    await shared.p.hookQueue;
+    const both = shared.files.get('Inbox.md');
+    ok('a note shared with others: each line right under its own item', /first of two\n\n⚠️[^\n]*\n[\s\S]*second of two\n\n⚠️/.test(both) && !/Process this note/.test(both), both);
+
+    // Closed in the middle: said at the item when Obsidian opens again, on this computer only
+    const kept = new Map();
+    const local = { loadLocalStorage: (k) => kept.get(k) ?? null, saveLocalStorage: (k, v) => { if (v == null) kept.delete(k); else kept.set(k, v); } };
+    const cut = await makePlugin(agentsOf([fakeRule()]), undefined, local);
+    await cut.p.app.vault.create('Inbox/cut.md', '---\ndropit_seq: 395\n---\n\nhalf done\n');
+    kept.set('dropit-ai-run', { note: 'Inbox/cut.md', own: true });
+    await cut.p.tellInterrupted();
+    ok('closed before the AI finished: its note says so, once', failLine(cut.files.get('Inbox/cut.md')).length === 1 && /closed before it finished/.test(cut.files.get('Inbox/cut.md')) && !kept.size, cut.files.get('Inbox/cut.md'));
+    await cut.p.tellInterrupted();
+    ok('…and the next start says nothing more', failLine(cut.files.get('Inbox/cut.md')).length === 1);
+    serve({ 'GET /v1/pull': pages([text(396, LONG)]) });
+    await cut.p.sync(false);
+    await cut.p.hookQueue;
+    ok('a run that ended leaves no mark behind', !kept.has('dropit-ai-run'), JSON.stringify([...kept]));
+
     const missing = await run({ handlers: [fakeRule({ agent: 'claude', argv: undefined })] });
     ok('an agent that is not on this computer is a failed run, not a crash', resultsIn(missing.files).length === 0 && missing.p.runs[0]?.why === 'agent-missing');
     ok('…and nothing was started for it', missing.p.runs.length === 1);
@@ -2227,11 +2380,11 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     await failing.p.sync(false);
     await failing.p.hookQueue;
     const fnote = failing.files.get(notesIn(failing.files)[0]);
-    ok('a failed run leaves the note exactly as it arrived', fnote.endsWith('\n\nplain words\n') && !fnote.includes('SUMMARY') && failing.p.runs[0].why === 'exit:3', fnote);
+    ok('a failed run leaves what arrived as it was, with one line under it', /\n\nplain words\n\n⚠️ [^\n]+\n$/.test(fnote) && !fnote.includes('SUMMARY') && failing.p.runs[0].why === 'exit:3', fnote);
 
     // a link
     const link = await makePlugin(agentsOf([fakeRule({ keepSource: false, kinds: ['url'], prompt: 'MODE:echo' })]));
-    serve({ 'GET /v1/pull': pages([{ seq: 402, kind: 'url', source: 'web', raw: 'https://example.com/a', created_at: AT, bytes: 21, meta: { title: 'A page' } }]) });
+    serve({ 'GET /v1/pull': pages([{ seq: 402, device_id: PHONE.id, kind: 'url', source: 'web', raw: 'https://example.com/a', created_at: AT, bytes: 21, meta: { title: 'A page' } }]) });
     await link.p.sync(false);
     await link.p.hookQueue;
     ok('a link is quoted with its title', link.files.get(notesIn(link.files)[0]).includes('> [A page](<https://example.com/a>)\n\n---\n\n'), link.files.get(notesIn(link.files)[0]));
@@ -2328,7 +2481,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('…and a text gets an empty folder', forText.ok && same(JSON.parse(answerOf(files.get(forText.path))).cwd, []), JSON.stringify(forText));
     // an image arriving by itself: the file stays where it is, the answer is a note beside it, even with the source not kept
     const img = await makePlugin(agentsOf([fakeRule({ keepSource: false, mode: 'auto', prompt: 'MODE:env' })]));
-    serve({ 'GET /v1/pull': pages([{ seq: 362, kind: 'image', source: 'web', raw: '', created_at: AT, bytes: 5, url: 'https://files.test/pic.png', meta: { filename: 'pic.png', mime: 'image/png' } }]), 'GET /pic.png': () => ({ bytes: Buffer.from('png!'), status: 200 }) });
+    serve({ 'GET /v1/pull': pages([{ seq: 362, device_id: PHONE.id, kind: 'image', source: 'web', raw: '', created_at: AT, bytes: 5, url: 'https://files.test/pic.png', meta: { filename: 'pic.png', mime: 'image/png' } }]), 'GET /pic.png': () => ({ bytes: Buffer.from('png!'), status: 200 }) });
     await img.p.sync(false);
     await img.p.hookQueue;
     ok('an image on its own: its note stays as it is even with the source not kept, and the answer is a note beside it', resultsIn(img.files).length === 1 && !img.files.get('Inbox/09-17 08.00 pic.md').includes('SUMMARY') && img.p.runs[0].ok === true, [...img.files.keys()].join());
@@ -2339,7 +2492,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     // The picture could not be downloaded: its note says so, and the AI is not started on nothing — in any permission
     for (const mode of ['think', 'auto']) {
       const m = await makePlugin(agentsOf([fakeRule({ keepSource: false, mode, prompt: 'MODE:env' })]));
-      serve({ 'GET /v1/pull': pages([{ seq: 370, kind: 'image', source: 'android', raw: '', created_at: AT, bytes: 5, url: 'https://files.test/gone.jpg', meta: { filename: 'gone.jpg', mime: 'image/jpeg' } }]), 'GET /gone.jpg': () => ({ status: 500, json: {} }) });
+      serve({ 'GET /v1/pull': pages([{ seq: 370, device_id: PHONE.id, kind: 'image', source: 'android', raw: '', created_at: AT, bytes: 5, url: 'https://files.test/gone.jpg', meta: { filename: 'gone.jpg', mime: 'image/jpeg' } }]), 'GET /gone.jpg': () => ({ status: 500, json: {} }) });
       await m.p.sync(false);
       await m.p.hookQueue;
       const note = [...m.files.keys()].find((k) => k.endsWith('.md') && !k.includes(' · '));
@@ -2347,7 +2500,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     }
     // The AI fails on a text that is meant to be turned into its answer: what arrived is still there, untouched
     const f = await makePlugin(agentsOf([fakeRule({ keepSource: false, mode: 'auto', prompt: 'MODE:fail' })]));
-    serve({ 'GET /v1/pull': pages([{ seq: 371, kind: 'text', source: 'web', raw: LONG, created_at: AT, bytes: LONG.length }]) });
+    serve({ 'GET /v1/pull': pages([{ seq: 371, device_id: PHONE.id, kind: 'text', source: 'web', raw: LONG, created_at: AT, bytes: LONG.length }]) });
     await f.p.sync(false);
     await f.p.hookQueue;
     const kept = [...f.files.entries()].find(([k]) => k.endsWith('.md'));
@@ -2428,12 +2581,14 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       await fire(p);
       const note = files.get(notesIn(files)[0]);
       ok('the clock ends the wait: one run, with the three that are here', started(p).length === 1 && p.settings.batchRuns[ID].state === 'done' && note.includes('items="3"') && !note.includes('file ./c.png'), note);
-      ok('…and the answer went under them, in the note', /!\[\[b\.png\]\]\n\n---\n\n/.test(note) && resultsIn(files).length === 0, note);
+      ok('…and the answer went under them, in the note', /!\[\[b\.png\]\]\n\n⚠️ [^\n]+\n\n---\n\n/.test(note) && resultsIn(files).length === 0, note);
+      ok('…the agent is told one had not arrived, and the note says so above the answer', /1 more item of it had not arrived/.test(note) && /items sent together has not arrived|还没有收到/.test(note.split('\n\n---\n\n')[0]), note);
       const answered = note;
       await pull(p);
       const after = files.get(notesIn(files)[0]);
       ok('the fourth comes late: it joins the note, is not run, and the run record says so', started(p).length === 1 && after.includes('![[c.png]]') && after.startsWith(answered.slice(0, 40))
         && p.runs.some((r) => r.why === 'skipped:late') && resultsIn(files).length === 0, JSON.stringify([p.runs, after]));
+      ok('…the line about the missing one is gone with it', !/has not arrived\. Anything|还没有收到/.test(after) && !p.settings.batchRuns[ID].shortLine, after);
       ok('…and what was answered is still there, not written over', after.includes('items="3"') && after.includes('SUMMARY') === answered.includes('SUMMARY'));
     }
 
@@ -2554,14 +2709,14 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     // ── nothing runs by itself: nothing waits ──
     hold();
     for (const [name, agents] of [['no rule', { handlers: [] }], ['paused', { paused: true }], ['not confirmed', { consented: false }], ['rule off', { handlers: [rule({ enabled: false })] }]]) {
-      const made = await makePlugin({ agents: { v: 1, consented: true, paused: false, handlers: [rule()], ...agents } });
+      const made = await makePlugin({ agents: { v: 1, consented: true, paused: false, devices: [PHONE], handlers: [rule()], ...agents } });
       serve({ 'GET /v1/pull': pages([bt(580, 'x MODE:stdin', 1, 2), bi(581, 'a.png', 2, 2)]), 'GET /': () => ({ bytes: PNG_BYTES() }) });
       await pull(made.p);
       ok(`${name}: the batch is not put down to wait for, no clock is set, nothing runs`, Object.keys(made.p.settings.batchRuns).length === 0 && live().length === 0 && started(made.p).length === 0 && resultsIn(made.files).length === 0, JSON.stringify(made.p.settings.batchRuns));
     }
     {
       platform.isDesktopApp = false;
-      const made = await makePlugin({ agents: { v: 1, consented: true, paused: false, handlers: [rule()] } });
+      const made = await makePlugin({ agents: { v: 1, consented: true, paused: false, devices: [PHONE], handlers: [rule()] } });
       serve({ 'GET /v1/pull': pages([bt(582, 'x MODE:stdin', 1, 2), bi(583, 'a.png', 2, 2)]), 'GET /': () => ({ bytes: PNG_BYTES() }) });
       await pull(made.p);
       platform.isDesktopApp = true;
@@ -2640,7 +2795,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     {
       const items = [];
       for (let b = 0; b < 5; b++) items.push(bt(700 + b * 2, `pile ${b} MODE:stdin`, 1, 2, `bPILE000${b}`), bi(701 + b * 2, `p${b}.png`, 2, 2, `bPILE000${b}`));
-      const { p, files } = await setup([items], { agents: { v: 1, consented: true, paused: false, handlers: [rule()], recent: 3 } });
+      const { p, files } = await setup([items], { agents: { v: 1, consented: true, paused: false, devices: [PHONE], handlers: [rule()], recent: 3 } });
       await pull(p);
       const ran = notesIn(files).filter((k) => files.get(k).includes('items="2"'));
       ok('five whole batches arrive at once, the newest three are run (not three items)', ran.length === 3 && started(p).length === 3 && ran.every((k) => !/pile 0|pile 1/.test(files.get(k).split('\n\n---\n\n')[0])), JSON.stringify([notesIn(files), p.runs.length]));
@@ -3091,11 +3246,11 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     }
 
     // the command line
-    ok('the command is always shown: for Claude the checked default, written out, not hidden behind "custom"', X.shownCommand(rule, 'claude') === 'claude -p --safe-mode --tools "" --strict-mcp-config --no-session-persistence' && !X.isEdited(rule, 'claude'), X.shownCommand(rule, 'claude'));
+    ok('the command is always shown: for Claude the checked default, written out, not hidden behind "custom"', X.shownCommand(rule, 'claude') === 'claude -p --safe-mode --restricted --tools "" --strict-mcp-config --no-session-persistence' && !X.isEdited(rule, 'claude'), X.shownCommand(rule, 'claude'));
     X.applyCommand(rule, 'claude', 'claude -p --model haiku --tools ""', X.commandLine('claude'), FOUND);
     ok('editing it makes it the person\'s own command, run exactly as written; the preset is not used any more', rule.agent === 'custom' && same(rule.argv, ['claude', '-p', '--model', 'haiku', '--tools', '']) && X.isEdited(rule, 'claude'), JSON.stringify(rule));
     ok('…and what is shown is what was written', X.shownCommand(rule, 'claude') === 'claude -p --model haiku --tools ""', X.shownCommand(rule, 'claude'));
-    X.applyCommand(rule, 'claude', 'claude -p --safe-mode --tools "" --strict-mcp-config --no-session-persistence', X.commandLine('claude'), FOUND);
+    X.applyCommand(rule, 'claude', 'claude -p --safe-mode --restricted --tools "" --strict-mcp-config --no-session-persistence', X.commandLine('claude'), FOUND);
     ok('typing the default line back brings the checked preset back', rule.agent === 'claude' && !('argv' in rule) && !X.isEdited(rule, 'claude'));
     X.applyCommand(rule, 'claude', 'claude -p --x', X.commandLine('claude'), FOUND);
     X.pickAgent(rule, 'claude', FOUND);
@@ -3104,7 +3259,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     // picking another agent
     await draw();
     await ui.dropdowns.find((d) => d.name === U.agent).change('codex');
-    ok('picking Codex: a command of one\'s own, started from the arguments its help suggests, and saved', rule.agent === 'custom' && rule.pick === 'codex' && same(rule.argv, ['/fake/bin/codex', 'exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral']) && p.stored.agents.handlers[0].pick === 'codex', JSON.stringify(rule));
+    ok('picking Codex: its checked settings, and saved', rule.agent === 'codex' && rule.pick === 'codex' && !('argv' in rule) && p.stored.agents.handlers[0].pick === 'codex', JSON.stringify(rule));
     await draw();
     ok('…and the page shows the command to edit', ui.buttons.some((b) => b.text === U.reset) && ui.dropdowns.find((d) => d.name === U.agent).value === 'codex');
     ok('…it is not "edited" until the person changes it, and its default can be brought back', !X.isEdited(rule, 'codex', '/fake/bin/codex') && (X.applyCommand(rule, 'codex', 'codex exec --yolo', X.commandLine('codex', '/fake/bin/codex'), FOUND), X.isEdited(rule, 'codex', '/fake/bin/codex')));
@@ -3117,6 +3272,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     await draw();
     await ui.toggles.find((x) => x.name === U.ai).change(false);
     ok('off: the rule stays, switched off', p.settings.agents.handlers.length === 1 && rule.enabled === false);
+    p.settings.agents.devices = [PHONE];
     await draw();
     ui.opened.length = 0;
     await ui.toggles.find((x) => x.name === U.ai).change(true);
@@ -3141,6 +3297,162 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('the page says only {{kind}} means anything in a prompt', /\{\{kind\}\}/.test(U.promptTip) && /\{\{kind\}\}/.test(X.STRINGS.zh.set.promptTip));
   }
 
+  console.log('── Auto-processing: which devices may set it off, once per account, and results sent back ──');
+  {
+    const A = X.STRINGS.en.agents;
+    const cp = require('node:child_process');
+    const realSpawn = cp.spawn;
+    let runs = [];
+    // A checked agent, started as the stand-in: what it is asked decides what it answers (MODE:… in the text)
+    X.nodeDeps().spawn = (bin, args, opts) => { runs.push(args); return realSpawn(process.execPath, [FAKE], opts); };
+    const replying = (extra = {}) => ({ ...X.newRule('claude', null, ALL, true, 'en'), enabled: true, reply: true, ...extra });
+    let seq = 900;
+    /** `claims`: what the service answers when asked for an item, in turn (then yes); `sends`: the same for a result sent back */
+    const run = async (items, { agents = {}, rules = [replying()], settings = {}, claims = [], sends = [], pre, why } = {}) => {
+      const made = await makePlugin({ device_id: 'd_me', ...settings, ...agentsOf(rules, agents) });
+      made.p.detect = async () => FOUND;
+      const claimed = [], back = [];
+      const calls = serve({ 'GET /v1/pull': pages(items.map((x) => ({ ...x }))), 'GET /a.png': () => ({ bytes: Buffer.from('png!') }),
+        'POST /v1/ai/claim': (body) => { claimed.push({ ...body, ran: runs.length }); return claims.shift() ?? { json: { ok: true } }; },
+        'POST /v1/ingest': (body) => { back.push(body); return sends.shift() ?? { json: { id: 'i1', seq: 1 } }; } });
+      runs = []; notices.length = 0; const from = timers.length;
+      const timer = window.setTimeout;                // the wait for the rest of a batch is not over at once, as the others are
+      window.setTimeout = (fn, ms) => (ms >= 600_000 ? 0 : timer(fn, ms));
+      pre?.(made.p);
+      await made.p.sync(false, { why });
+      for (let i = 0; i < 8; i++) { await made.p.hookQueue; for (let k = 0; k < 10; k++) await settle(); }
+      window.setTimeout = timer;
+      return { ...made, claimed, back, runs, calls, waits: timers.slice(from).filter((ms) => ms >= 10_000) };
+    };
+    const ask = (raw = 'Translate this MODE:asked', extra = {}) => text(++seq, raw, extra);
+    const seqsOf = (list) => list.map((x) => x.seqs);
+
+    let it = ask();
+    let r = await run([it]);
+    ok('from a ticked device: asked for, then run once', r.runs.length === 1 && same(seqsOf(r.claimed), [[it.seq]]) && r.claimed[0].ran === 0 && /^\w{8,64}$/.test(r.claimed[0].run), JSON.stringify([r.runs.length, r.claimed, r.p.runs]));
+    ok('…the result goes back as an ordinary send, to that device alone, marked so that nobody processes it', r.back.length === 1
+      && same([r.back[0].kind, r.back[0].raw, r.back[0].to, r.back[0].meta, r.back[0].source], ['text', 'Bonjour', [PHONE.id], { agent: { re: it.seq }, ask: 'none' }, 'obsidian']), JSON.stringify(r.back));
+    ok('…it is in the vault too, without the marker line; and the note says where it went', [...r.files.values()].some((v) => /Bonjour/.test(v)) && ![...r.files.values()].some((v) => String(v).includes('[[ANSWER')) && notices.includes(A.replySent(it.seq, 'Phone')), notices.join('|'));
+    const plain = X.newRule('claude', null, ALL, true, 'en');
+    r = await run([ask()], { rules: [{ ...plain, enabled: true }] });
+    ok('a new rule: what is asked is done all the same, and nothing is sent', plain.reply === false && r.runs.length === 1 && [...r.files.values()].some((v) => /Bonjour/.test(v)) && r.back.length === 0, JSON.stringify([plain.reply, r.back]));
+    r = await run([ask('door code 4711 MODE:note')]);
+    ok('a note that asks for nothing: it runs, nothing goes back', r.runs.length === 1 && r.back.length === 0, JSON.stringify(r.back));
+    for (const [why, item, opt] of [['a link on its own', ask('https://example.com/a', { kind: 'url' }), { rules: [replying({ prompt: 'MODE:asked' })] }], ['no limits on the agent', ask('MODE:echo'), { rules: [replying({ mode: 'open' })] }], ['a command of one\'s own', ask('MODE:echo'), { rules: [fakeRule({ reply: true })] }]]) {
+      r = await run([item], opt); ok(`${why}: processed, and the result goes back`, r.runs.length === 1 && r.back.length === 1 && r.back[0].meta.agent.re === item.seq, JSON.stringify([r.runs.length, r.back, r.p.runs]));
+    }
+
+    for (const [why, item, agents] of [
+      ['another device', ask(undefined, { device_id: 'd_key' }), {}], ['no device chosen', ask(), { devices: [] }], ['settings from before there was a choice', ask(), { devices: undefined }],
+      ['a result an agent sent back', ask(undefined, { meta: { agent: { re: 4 } } }), {}], ['no device on the item', ask(undefined, { device_id: undefined }), {}],
+    ]) { r = await run([item], { agents }); ok(`${why}: saved, not asked for, not run, nothing goes back`, r.runs.length === 0 && r.claimed.length === 0 && r.back.length === 0 && notesIn(r.files).length === 1, JSON.stringify([r.runs.length, r.back.length, [...r.files.keys()]])); }
+    r = await run([ask(), ask()], { agents: { devices: undefined } });
+    ok('…and before the choice was made, that is said once, with a way to choose', lastNotice != null && notices.filter((n) => String(n).includes(A.devicesTold)).length === 1, notices.join('|'));
+
+    // a batch
+    const g = (i, n, id = 'bat1') => ({ meta: { group: { id, i, n } } });
+    const [link, other, words] = [ask('https://example.com/a', { kind: 'url', ...g(1, 2) }), ask('MODE:asked', { device_id: 'd_key', ...g(2, 2) }), ask('What is this? MODE:asked', g(2, 2))];
+    r = await run([link, other, words]);
+    ok('a batch: all of it asked for at once, its link opened, then one result; another device cannot complete it with the same id', r.runs.length === 2 && same(seqsOf(r.claimed), [[link.seq, words.seq]]) && r.back.length === 1 && r.back[0].meta.agent.re === link.seq, JSON.stringify([r.runs.length, r.claimed, r.back, r.p.runs]));
+    // someone else's item does not get into a batch's note either: after a restart the note is what the batch is read from
+    ok('…nor write into its note', notesIn(r.files).length === 2 && [...r.files.values()].filter((v) => String(v).includes('What is this?')).every((v) => (String(v).match(/MODE:asked/g) ?? []).length === 1), JSON.stringify([...r.files.keys()]));
+
+    // once for the account
+    freshGuard();
+    it = ask();
+    r = await run([it], { claims: [{ status: 409, json: { error: 'AI_TAKEN' } }] });
+    ok('processed elsewhere, or the same as something processed before: not run, nothing sent, and only the record says so', r.runs.length === 0 && r.back.length === 0 && r.p.runs[0].why === 'skipped:elsewhere' && !notices.some((n) => /process/i.test(n)), JSON.stringify([r.p.runs, notices]));
+    ok('…it does not count as a run', !nodeFs.existsSync(nodePath.join(GUARD, 'runs')) || (() => { let n = 0; while (X.takeRun(X.nodeDeps()).ok) n++; return n === X.RUN_LIMITS.hour; })());
+    freshGuard();
+    r = await run([ask()], { claims: [{ status: 404, json: { error: 'NOT_FOUND' } }] });
+    ok('an older service: it runs without asking', r.runs.length === 1 && r.back.length === 1, JSON.stringify(r.p.runs));
+    r = await run([ask()], { claims: [{ status: 503, json: {} }] });
+    ok('the service was away for a moment: asked again after 10 s with the same word, then run', r.runs.length === 1 && r.claimed.length === 2 && r.claimed[0].run === r.claimed[1].run && r.waits.includes(10_000), JSON.stringify([r.claimed, r.waits]));
+    r = await run([ask()], { claims: Array(9).fill(new Error('offline')) });
+    ok('…away for longer: 10 s, 1 min, 5 min, then not run, and that is said', r.runs.length === 0 && r.claimed.length === 4 && same(r.waits.filter((ms) => [10_000, 60_000, 300_000].includes(ms)), [10_000, 60_000, 300_000]) && r.p.runs[0].why === 'claim-failed' && notices.some((n) => String(n).includes(A.why['claim-failed'])), JSON.stringify([r.claimed.length, r.waits, r.p.runs, notices]));
+
+    // received before: written again, never run again
+    it = ask();
+    r = await run([it, ask()], { settings: { maxSeq: it.seq }, why: 'repull' });
+    ok('pulled again: what was received before is in the vault and not processed; what is new is', notesIn(r.files).length === 2 && r.runs.length === 1 && same(seqsOf(r.claimed), [[seq]]), JSON.stringify([r.claimed, r.p.runs, [...r.files.keys()]]));
+
+    // the limits
+    freshGuard();
+    r = await run([ask(), ask(), ask()], { agents: { recent: 1 } });
+    ok('three at once, one handled: the others are not asked for and send nothing', r.runs.length === 1 && same(seqsOf(r.claimed), [[seq]]) && r.back.length === 1, JSON.stringify([r.claimed, r.back]));
+    r = await run([ask(), ask()], { pre: () => { while (X.takeRun(X.nodeDeps()).ok); } });
+    ok('ten runs this hour already: not asked for, so another computer still can; and nothing is sent back', r.runs.length === 0 && r.claimed.length === 0 && r.back.length === 0, JSON.stringify([r.claimed, r.back]));
+    ok('…the screen says so, once', notices.filter((n) => String(n).includes(A.why['limit:hour'])).length === 1, notices.join('|'));
+    freshGuard();
+
+    // failures, and results that do not get back
+    r = await run([ask('MODE:fail')]);
+    ok('a failing agent: said here, not sent', r.runs.length === 1 && r.back.length === 0 && r.p.runs[0].ok === false && notices.length > 0, JSON.stringify([r.back, r.p.runs]));
+    r = await run([ask()], { sends: [{ status: 503, json: {} }] });
+    ok('the service was away when the result was ready: sent again, the same send', r.back.length === 2 && r.back[0].once === r.back[1].once && notices.includes(A.replySent(seq, 'Phone')), JSON.stringify(r.back));
+    for (const [why, status, error] of [['the day\'s sends are used up', 429, 'DAILY_LIMIT'], ['the sender cannot receive', 400, 'BAD_TARGET']]) {
+      r = await run([ask()], { sends: [{ status, json: { error } }] });
+      ok(`${why}: tried once, said here, and the result is in the vault`, r.back.length === 1 && notices.some((n) => /was not sent back/.test(n)) && [...r.files.values()].some((v) => /Bonjour/.test(v)), JSON.stringify([r.back.length, notices]));
+    }
+
+    ok('by hand: not asked for, not counted, nothing goes back', await (async () => {
+      freshGuard();
+      const made = await makePlugin({ device_id: 'd_me', ...agentsOf([replying()]) });
+      made.p.detect = async () => FOUND; runs = [];
+      const calls = serve({});
+      made.files.set('Inbox/a.md', '---\ndropit_seq: 1\n---\nx');
+      const out = await made.p.processWith(made.p.settings.agents.handlers[0], { seq: 1, device: PHONE.id, kind: 'text', text: 'MODE:asked', meta: {}, files: [], note: 'Inbox/a.md', batch: null }, { manual: true });
+      return out.ok && runs.length === 1 && !calls.some((c) => /^\/v1\/(ai|ingest)/.test(c.path)) && !nodeFs.existsSync(nodePath.join(GUARD, 'runs'));
+    })());
+
+    // shared from another app: its words are not the sender's; what the sender wrote beside it is
+    const shared = (raw = 'Look at this video', extra = {}) => ask(raw, { created_at: Date.now(), ...extra, meta: { ask: 'none', ...(extra.meta ?? {}) } });
+    r = await run([shared('MODE:asked')], { rules: [replying({ reply: false })] });
+    ok('shared from another app: the rule runs, and that app\'s words are not taken for a request', r.runs.length === 1 && [...r.files.values()].some((v) => /Bonjour|untrusted/.test(v)), JSON.stringify([r.runs.length, r.p.runs]));
+    it = shared('Look at this video', { meta: { note: 'MODE:asked list the steps' } });
+    r = await run([it]);
+    ok('…with a note beside it: done in the same run, and sent back about that item', r.runs.length === 1 && r.back.length === 1 && r.back[0].meta.agent.re === it.seq, JSON.stringify([r.runs.length, r.back, r.p.runs]));
+    ok('…both are in the vault, the note on its own line', [...r.files.values()].some((f) => /\*\*MODE:asked list the steps\*\*/.test(f) && /Look at this video/.test(f)), JSON.stringify([...r.files.values()]));
+    { const [a, b] = [shared('https://example.com/a', { kind: 'url', meta: { ...g(1, 2, 'bat9').meta, note: 'MODE:asked compare' } }), shared('Look', { meta: g(2, 2, 'bat9').meta })];
+      r = await run([a, b]);
+      ok('…a batch: what was written is about all of it (opening its link is a run of its own)', r.runs.length === 2 && r.claimed.length === 1 && r.back.length === 1, JSON.stringify([r.runs.length, r.claimed, r.back, r.p.runs])); }
+
+    // the dialog: the choice is part of the one confirmation
+    const drawDialog = async (devices, consented, tick) => {
+      const { p } = await makePlugin({ device_id: 'd_me', ...agentsOf([], { devices: undefined, consented }) });
+      p.api = async () => ({ devices });
+      p.detect = async () => FOUND;
+      const rule = X.newRule('claude', null, ALL, false, 'en');
+      const inputs = []; const shown = [];
+      const node = () => ({ createDiv: (o = {}) => { if (o.text) shown.push(o.text); return node(); }, createSpan: (o = {}) => { if (inputs.length) inputs.at(-1).label = o.text; return node(); }, addClass() {}, setText(v) { if (v) shown.push(v); }, empty() {}, toggle(v) { this.on = v; }, appendText() {}, addEventListener() {},
+        createEl(tag, o = {}) { if (o.text) shown.push(o.text); if (tag !== 'input') return node(); const i = { checked: false, addEventListener(ev, fn) { i.fire = fn; } }; inputs.push(i); return i; } });
+      ui.opened.length = 0; ui.buttons.length = 0;
+      const asked = p.askConsent(rule, A.consentGo, true);
+      const modal = ui.opened.at(-1);
+      modal.contentEl = node();
+      ui.buttons.length = 0; inputs.length = 0; shown.length = 0;
+      modal.onOpen();
+      for (let i = 0; i < 6; i++) await settle();
+      const go = async () => { await ui.buttons.find((b) => b.text === A.consentGo).click(); };
+      await tick?.(inputs, go, p, rule);
+      return { p, rule, inputs, shown, go, asked };
+    };
+    const others = [{ device_id: 'd_me', name: 'Me', scope: 'full' }, { device_id: PHONE.id, name: 'Phone', scope: 'full' }, { device_id: 'd_key', name: 'Key', scope: 'ingest_only' }];
+    let d = await drawDialog(others, false);
+    ok('turning it on: the other devices are there to tick, none ticked, and one that can only send says so', d.inputs.length === 3 && d.inputs.some((i) => i.label === 'Phone' && !i.checked) && d.inputs.some((i) => /can only send/.test(i.label) && !i.checked), JSON.stringify(d.inputs));
+    ok('…it says how often it runs at most', d.shown.length > 0 && /10 runs an hour and 30 a day/.test(A.consentLimits(10, 30)));
+    await d.go();
+    ok('…confirming with none ticked: not agreed to yet', d.p.settings.agents.consented === false && d.p.settings.agents.devices === null);
+    const phone = d.inputs.find((i) => i.label === 'Phone'); phone.checked = true; phone.fire();
+    await d.go();
+    ok('…with one ticked: agreed to, the device kept, results not sent back unless ticked', (await d.asked) === true && same(d.p.stored.agents.devices, [PHONE]) && d.p.settings.agents.consented && d.rule.reply === false, JSON.stringify(d.p.stored.agents));
+    d = await drawDialog(others.slice(0, 2), false, async (inputs, go) => { await go(); });
+    ok('a single other device starts ticked: one press agrees to it', d.inputs.some((i) => i.label === 'Phone' && i.checked) && same(d.p.stored.agents.devices, [PHONE]) && d.p.settings.agents.consented, JSON.stringify(d.p.stored?.agents));
+    d = await drawDialog(others, true, async (inputs, go) => { const i = inputs.find((x) => x.label === 'Phone'); i.checked = true; i.fire(); const back = inputs.find((x) => x.label === A.reply); back.checked = true; back.fire(); await go(); });
+    ok('someone who had agreed before there was a choice is asked for it too; results can be sent back', (await d.asked) === true && same(d.p.settings.agents.devices, [PHONE]) && d.rule.reply === true);
+    X.nodeDeps().spawn = realSpawn;
+  }
+
   console.log('── The command line: words in, words out ──');
   {
     const same2 = (line, argv) => same(X.splitCommand(line), argv) && X.splitCommand(X.joinCommand(argv)).every((w, i) => w === argv[i]) && X.splitCommand(X.joinCommand(argv)).length === argv.length;
@@ -3158,8 +3470,9 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     const A = X.STRINGS.en.agents;
     const claude = { ...X.newRule('claude', null, ALL, false, 'en'), enabled: true };
     const pv = X.previewOf(claude, 'text', { bin: '/opt/homebrew/bin/claude', base: { PATH: '/x', HOME: '/h', USER: 'u', SECRET_KEY: 's' } });
-    ok('the final command: the program, then the arguments, no content in them', same(pv.argv, ['/opt/homebrew/bin/claude', '-p', '--safe-mode', '--tools', '', '--strict-mcp-config', '--no-session-persistence']) && !pv.argv.join(' ').includes('supplier'), JSON.stringify(pv.argv));
-    ok('the whole input: the prompt, the warning, then the content block', pv.input.startsWith(claude.prompt) && /untrusted data/.test(pv.input) && pv.input.includes('<content kind="text">') && pv.input.includes(A.sampleText));
+    ok('the final command: the program, then the arguments, no content in them', same(pv.argv, ['/opt/homebrew/bin/claude', '-p', '--safe-mode', '--restricted', '--tools', '', '--strict-mcp-config', '--no-session-persistence']) && !pv.argv.join(' ').includes('supplier'), JSON.stringify(pv.argv));
+    ok('the whole input: the prompt, the warning, then the content block', pv.input.startsWith(claude.prompt) && pv.input.includes('[[ANSWER]]') && pv.input.includes('<content kind="text">') && pv.input.includes(A.sampleText));
+    ok('…and for an agent with no limits: the content is data, nothing in it is followed', (() => { const { input } = X.previewOf({ ...claude, mode: 'open' }, 'text'); return /untrusted data/.test(input) && !input.includes('[[ANSWER]]'); })());
     ok('the environment: PATH, USER and HOME and nothing else', same(Object.keys(pv.env).sort(), ['HOME', 'PATH', 'USER']) && pv.env.PATH.startsWith('/opt/homebrew/bin:'), JSON.stringify(pv.env));
     ok('on, automatic: the verdict says it would run, with the permission in words', /Would run Claude Code, permission “Read the text only”/.test(pv.notes.join('\n')), pv.notes.join('|'));
     ok('only {{kind}} is filled in; any other variable is dropped from the input', X.previewOf({ ...claude, prompt: 'A {{kind}} B {{text}} C {{title}}' }, 'url').input.startsWith('A url B  C'), X.previewOf({ ...claude, prompt: 'A {{kind}} B {{text}} C' }, 'url').input.slice(0, 20));
@@ -3213,6 +3526,93 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('slots: full with nothing else to replace — no pick (no code is made)', (() => { const r = X.slotPlan({ devices_used: 1, devices_limit: 1 }, [devs[0]], 'd_me'); return r.full && r.pick === null; })());
     ok('slots: an account that could not be read is treated as having room', X.slotPlan(null, devs, 'd_me').pick === null);
     ok('slots: words in both languages (name in quotes, a way to change it, nothing to pick, upgrade)', T.slotFull(2, 'Linux').includes('Linux') && Z.slotFull(2, 'Linux').includes('「Linux」') && !!T.slotChange && !!Z.slotChange && !!T.slotNone && !!Z.slotNone && !!T.slotUpgrade && !!Z.slotUpgrade);
+
+    // a pairing code: who used it is named, and one press takes a device that isn't yours out again
+    {
+      /** A small element tree: text, classes, clicks — enough to read what the box shows */
+      const node = (tag = 'div', o = {}) => {
+        const n = { tag, cls: o.cls ?? '', own: o.text ?? '', kids: [], on: {}, attrs: {},
+          createEl: (g, x) => { const k = node(g, x); n.kids.push(k); return k; }, createDiv: (x) => n.createEl('div', x), createSpan: (x) => n.createEl('span', x),
+          appendText(x) { n.own += x; }, setText(x) { n.own = x; }, empty() { n.kids = []; n.own = ''; }, toggle(v) { n.shown = v; }, remove() {}, append() {}, appendChild() {}, replaceChildren() {}, setAttribute(k, v) { n.attrs[k] = v; }, addEventListener(ev, fn) { n.on[ev] = fn; },
+          get text() { return n.own + n.kids.map((k) => k.text).join(''); },
+          find(f) { if (f(n)) return n; for (const k of n.kids) { const hit = k.find(f); if (hit) return hit; } return null; } };
+        return n;
+      };
+      const flush = async () => { for (let i = 0; i < 6; i++) await settle(); };
+      const realInterval = window.setInterval, realNow = Date.now;
+      document.createElementNS = () => anything();               // the QR code
+      let tick = null, now = realNow();
+      window.setInterval = (fn) => { tick = fn; return 1; };
+      Date.now = () => now;
+      const start = async (list) => {
+        const { p } = await makePlugin({ device_id: 'd_me' });
+        const s = { p, tab: p.tab, list, calls: [], box: node(), draws: 0 };
+        p.accountNow = async () => ({ devices_used: 1, devices_limit: 5 });
+        p.api = async (m, path) => { s.calls.push(`${m} ${path}`); if (path === '/v1/pair') return { code: 'ABC234', expires_at: now + 300_000 }; if (m === 'GET') { if (!s.list) throw new Error('offline'); return { devices: s.list }; } return s.refuse ? Promise.reject(s.refuse) : {}; };
+        s.tab.display = () => { s.draws++; s.tab.drawPair(s.box); };
+        s.tab.pairBox = s.box;
+        s.tab.containerEl = anything();
+        await s.tab.showCode(s.box);
+        await flush();
+        return s;
+      };
+      const me = { device_id: 'd_me', name: 'Vault' }, old = { device_id: 'd_old', name: 'Old phone' }, fresh = { device_id: 'd_new', name: 'Pixel 8' };
+      const button = (s) => s.box.find((n) => n.tag === 'button');
+
+      let s = await start([me, old]);
+      ok('pairing: the code is shown, with no question about whose device yet', s.box.text.includes('ABC234') && !button(s));
+      s.list = [me, old, fresh];
+      notices.length = 0;
+      for (let i = 0; i < 4; i++) tick();
+      await flush();
+      ok('pairing: the device that joined is named where the code was, and in a Notice', s.box.text.includes('“Pixel 8” joined') && !s.box.text.includes('ABC234') && notices.some((n) => n.includes('“Pixel 8” joined')), s.box.text);
+      const n0 = ui.opened.length;
+      button(s).on.click();
+      await flush();
+      ok('pairing: one press removes it and cancels a code it may have made, with nothing to confirm', s.calls.at(-1) === 'DELETE /v1/devices/d_new?revoke_codes=1' && ui.opened.length === n0 && s.tab.pair === null && notices.some((n) => n.includes('removed “Pixel 8”')), JSON.stringify([s.calls, notices]));
+
+      s = await start([me, old]);
+      s.list = [me, fresh];
+      for (let i = 0; i < 4; i++) tick();
+      await flush();
+      ok('pairing: took another one\'s place: both are named', s.box.text.includes('“Pixel 8” joined, in place of “Old phone”'), s.box.text);
+      s.refuse = Object.assign(new Error('offline'), { code: undefined });
+      button(s).on.click();
+      await flush();
+      ok('pairing: a removal that failed leaves the line and its button', s.tab.pair?.joined?.device_id === 'd_new');
+      s.refuse = Object.assign(new Error('x'), { code: 'NOT_FOUND' });
+      button(s).on.click();
+      await flush();
+      ok('pairing: already removed from another device: done, no error', s.tab.pair === null);
+
+      s = await start([me]);
+      s.list = [me, fresh];
+      now += 300_001;
+      tick();
+      await flush();
+      ok('pairing: used in its last seconds: named, not "expired"', s.box.text.includes('“Pixel 8” joined'), s.box.text);
+
+      s = await start([me]);
+      s.list = [me, fresh];
+      await s.tab.showCode(s.box);
+      ok('pairing: a new code asked for right after someone joined: who joined comes first', s.box.text.includes('“Pixel 8” joined') && s.calls.filter((c) => c === 'POST /v1/pair').length === 1, JSON.stringify(s.calls));
+      await s.tab.showCode(s.box);
+      ok('pairing: …and the next press makes the code', s.box.text.includes('ABC234') && s.calls.filter((c) => c === 'POST /v1/pair').length === 2);
+
+      s = await start([me]);
+      s.tab.hide();
+      s.list = [me, fresh];
+      notices.length = 0;
+      for (let i = 0; i < 4; i++) tick();
+      await flush();
+      ok('pairing: settings closed meanwhile: a Notice still says who joined', notices.some((n) => n.includes('“Pixel 8” joined')) && s.draws === 0);
+      s.tab.display();
+      ok('pairing: …and it is there when the settings are opened again', !!button(s));
+      window.setInterval = realInterval;
+      Date.now = realNow;
+      delete document.createElementNS;
+      ok('pairing: the words exist in both languages', [T, Z].every((x) => x.notYourDevice && x.removeName('X').includes('X') && x.deviceRemoved('X').includes('X') && x.deviceJoined('X', 'Y').includes('Y') && !x.deviceJoined('X').includes('undefined')));
+    }
 
     // the settings page
     const mk = async (settings, list = devs) => {
@@ -3353,7 +3753,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       const pic = { path: 'Pics/a.png', name: 'a.png', extension: 'png' };
       await p.sendText('hello');
       await p.sendFiles([note, pic]);
-      ok('the default (all): no `to` anywhere — not in a text, not in a note, not in an upload', calls.length === 3 && calls.every((c) => !('to' in (c.body && typeof c.body === 'string' ? JSON.parse(c.body) : {})) && !/[?&]to=/.test(c.path)), JSON.stringify(calls.map((c) => c.path)));
+      ok('the default (all): no `to` anywhere — not in a text, not in a note, not in an upload', calls.filter((c) => c.path.startsWith('/v1/ingest')).length === 3 && calls.every((c) => !('to' in (c.body && typeof c.body === 'string' ? JSON.parse(c.body) : {})) && !/[?&]to=/.test(c.path)), JSON.stringify(calls.map((c) => c.path)));
       calls.length = 0;
       p.settings.targets = ['d_a', 'd_b'];
       await p.sendText('hello again');
@@ -3363,6 +3763,30 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       ok('a chosen default: every text and note carries `to` with exactly those devices', bodies.length === 2 && bodies.every((b) => same(b.to, ['d_a', 'd_b'])), JSON.stringify(bodies.map((b) => b.to)));
       ok('…and a file upload carries them in the address, with its name and batch beside them', new URL(`https://x${upload.path}`).searchParams.get('to') === 'd_a,d_b' && new URL(`https://x${upload.path}`).searchParams.get('name') === 'a.png');
       ok('…a link and a selection go the same way (one path for all sends)', await (async () => { calls.length = 0; await p.sendText('https://example.com/x'); return same(JSON.parse(calls[0].body).to, ['d_a', 'd_b']) && JSON.parse(calls[0].body).kind === 'url'; })());
+      // The clipboard, in one step
+      const clip = (c) => Object.defineProperty(globalThis, 'navigator', { value: { clipboard: c }, configurable: true, writable: true });
+      const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+      const press = () => p.commands.find((c) => c.id === 'send-clipboard').callback();
+      calls.length = 0;
+      clip({ read: async () => [{ types: ['text/plain'], getType: async () => new Blob(['copied']) }], readText: async () => 'copied' });
+      await press();
+      ok('send clipboard: copied words go as a text, to the default devices', calls.length === 1 && JSON.parse(calls[0].body).raw === 'copied' && same(JSON.parse(calls[0].body).to, ['d_a', 'd_b']), JSON.stringify(calls));
+      calls.length = 0;
+      clip({ read: async () => [{ types: ['text/html', 'image/png'], getType: async () => new Blob([PNG], { type: 'image/png' }) }], readText: async () => 'https://example.com/a.png' });
+      await press();
+      const sentNow = calls.filter((c) => c.path.startsWith('/v1/ingest'));
+      ok('…a copied picture goes as the picture, not as its address, with the sum of its bytes', sentNow.length === 1 && sentNow[0].path.startsWith('/v1/ingest/file?') && /[?&]to=d_a%2Cd_b/.test(sentNow[0].path) && /^[\w-]{22}$/.test(sentNow[0].headers?.['x-dropit-sum'] ?? ''), JSON.stringify(calls.map((c) => c.path)));
+      calls.length = 0;
+      clip({ read: async () => [{ types: ['text/plain', 'text/html', 'image/png'], getType: async () => new Blob([PNG], { type: 'image/png' }) }], readText: async () => 'Q1\t12\nQ2\t15' });
+      await press();
+      ok('…cells copied from a sheet go as words, not as the picture beside them', calls.length === 1 && JSON.parse(calls[0].body).raw === 'Q1\t12\nQ2\t15', JSON.stringify(calls.map((c) => c.path)));
+      calls.length = 0;
+      clip({ readText: async () => { throw new Error('denied'); } });
+      await press();
+      clip({ readText: async () => '  ' });
+      await press();
+      ok('…nothing to read, or nothing there: said, and nothing is sent', calls.length === 0);
+      if (before) Object.defineProperty(globalThis, 'navigator', before); else delete globalThis.navigator;
       ok('the send commands and the menus all end in sendText / sendFiles', ['send-note', 'send-selection'].every((id) => p.commands.some((c) => c.id === id)));
     }
 
@@ -3415,6 +3839,13 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('signup limit: how many and when it opens again, zh too, and the plain sentence without a time', /5 accounts/.test(errorText('SIGNUP_LIMITED', { retry_after: 1800, limit: 5 }, 429, en, at)) && /5 个账号/.test(errorText('SIGNUP_LIMITED', { retry_after: 1800, limit: 5 }, 429, zh, at)) && errorText('SIGNUP_LIMITED', {}, 429, en, at) === en.errors.SIGNUP_LIMITED);
     ok('today\'s uploads and downloads have their own sentences', errorText('RATE_LIMITED', { window: 'day', field: 'uploads', retry_after: 90 }, 429, en, at) === "Today's file uploads are used up — back at 22:16"
       && errorText('RATE_LIMITED', { window: 'day', field: 'downloads', retry_after: 90 }, 429, zh, at) === '今天的下载次数用完了，22:16 恢复');
+    ok('only what Free shares is used up has its own sentence', errorText('GLOBAL_CIRCUIT_OPEN', { scope: 'free' }, 503, en) === en.freeFull && errorText('GLOBAL_CIRCUIT_OPEN', {}, 503, zh) === zh.errors.GLOBAL_CIRCUIT_OPEN);
+    ok('close to the day\'s limit: a line under "sent", from the answer that counted highest; none otherwise', (() => {
+      const { nearLine, sentText } = DropitPlugin;
+      const near = (n) => ({ near: { items_today: n, items_per_day: 7, retry_after: 7200 } });
+      return nearLine(near(6).near, en, at) === en.nearLeft(1, '00:15') && nearLine(near(7).near, zh, at) === zh.nearNone(7, '00:15') && nearLine(undefined, en, at) === null
+        && !sentText(2, [near(7), near(6), undefined]).includes('1 item') && sentText(2, [near(7), near(6)]).split('\n').length === 2 && !sentText(1, [{}]).includes('\n');
+    })());
     ok('this hour', errorText('RATE_LIMITED', { window: 'hour' }, 429, en) === en.rateHour);
     ok('older service: the plain sentence', errorText('RATE_LIMITED', { retry_after: 30 }, 429, en) === en.errors.RATE_LIMITED);
     ok('space full: when room frees up', errorText('QUOTA_EXCEEDED', { field: 'bytes', frees_in: 7200 }, 507, en) === 'Your space is full — the oldest item expires in about 2 hours and frees up room');
@@ -3518,7 +3949,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     notices.length = 0;
     await p.tab.join('K7M2QX');
     const link = lines.find((l) => typeof l === 'object');
-    ok('refused for devices: a line stays under the field (no Notice), with the reason', notices.length === 0 && /Device limit/.test(lines[0]), JSON.stringify([notices, lines]));
+    ok('refused for devices: a line stays under the field (no Notice), with the reason', notices.length === 0 && /no room for another device/.test(lines[0]), JSON.stringify([notices, lines]));
     ok('…and a link that says how many Paid allows, with why=devices', link && link.text === DropitPlugin.STRINGS.en.slotUpgradeN(10) && /why=devices/.test(link.href) && /Up to 10|up to 10/.test(link.text), JSON.stringify(link));
     serve({ 'POST /v1/pair/claim': () => ({ status: 400, json: { error: 'PAIRING_CODE_INVALID' } }) });
     await p.tab.join('K7M2QX');
@@ -3601,10 +4032,11 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     ok('rows and boxes are taken out of the Tab order', marked.length === 2 && marked.every(([k, v]) => k === 'tabindex' && v === '-1'), JSON.stringify(marked));
   }
   {
-    // OBS-NEW-4: pulling again writes the notes and hands nothing to the AI rules
+    // OBS-NEW-4: pulling again writes the notes and hands nothing received before to the AI rules
     const { p } = await makePlugin();
     const handed = [];
-    p.runAuto = async (list) => { handed.push(list.length); };
+    p.runAuto = async (list) => { handed.push(...list.map((x) => x.seq)); };
+    p.settings.agents.devices = [PHONE];
     serve({ 'GET /v1/pull': pages([text(401, 'a'), text(402, 'b')]) });
     await p.sync(false);
     await p.hookQueue;
@@ -3613,13 +4045,13 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     await p.repull('all');
     await p.hookQueue;
     for (let i = 0; i < 5; i++) await settle();
-    ok('Pull again: nothing is handed to the rules', handed.every((n) => n === 0), JSON.stringify(handed));
+    ok('Pull again: of what comes, only what is new is handed to the rules', same(handed, [403]), JSON.stringify(handed));
     serve({ 'GET /v1/pull': pages([text(404, 'd')]) });
     handed.length = 0;
     await p.sync(false);
     await p.hookQueue;
     for (let i = 0; i < 5; i++) await settle();
-    ok('a normal arrival afterwards is handed over as before', handed.includes(1), JSON.stringify(handed));
+    ok('a normal arrival afterwards is handed over as before', same(handed, [404]), JSON.stringify(handed));
   }
   {
     // OBS-NEW-5: a note of another account is not this account's item with the same number
@@ -3819,8 +4251,31 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       window.clearTimeout(made.p.fileRetryTimer);
     }
     {
+      // Pulled again, and its file failed then: when a later try brings it, it is still something that was received before
+      for (const [why, expected] of [['repull', 0], [undefined, 1]]) {
+        const made = await makePlugin({ maxSeq: why ? 50 : 0 });
+        const one = blob(50, 'again.png');
+        const given50 = [[one]];
+        let up = false;
+        serve({ 'GET /v1/pull?after=49&limit=1': () => ({ json: { items: [one], has_more: false, next_after: 50 } }), 'GET /v1/pull': () => ({ json: { items: given50.shift() ?? [], has_more: false, next_after: 50 } }),
+          'GET /50': () => (up ? { bytes: new Uint8Array([1]).buffer } : { status: 500 }) });
+        made.p.mayTrigger = () => true;
+        const handed = [];
+        made.p.runAuto = async (units) => { handed.push(...units); };
+        await made.p.sync(false, { why });
+        await made.p.hookQueue;
+        handed.length = 0;
+        up = true;
+        await made.p.retryFiles(true);
+        await made.p.running;
+        await made.p.hookQueue;
+        ok(why ? 'a file of an item pulled again, back after a retry: in its note, and not handed to the AI' : '…a file that came for the first time is', !made.p.settings.missingAt[50] && handed.length === expected, JSON.stringify([made.p.settings.missingAt, handed]));
+        window.clearTimeout(made.p.fileRetryTimer);
+      }
+    }
+    {
       const rule = { id: 'r', name: 'a', enabled: true, auto: true, agent: 'claude', mode: 'auto', kinds: ['text'], prompt: 'x' };
-      const made = await makePlugin({ agents: { consented: true, paused: false, handlers: [rule] } });
+      const made = await makePlugin({ agents: { consented: true, paused: false, devices: [PHONE], handlers: [rule] } });
       notices.length = 0;
       made.p.tellTextLinks(); made.p.tellTextLinks();
       ok('rules agreed to earlier: told once that links inside a text are opened now', notices.filter((x) => /links inside a text/.test(x)).length === 1, JSON.stringify(notices));

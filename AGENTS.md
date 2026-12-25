@@ -9,9 +9,10 @@ for a user** or **work on this repository**. Humans: see [README.md](./README.md
 
 ### Ground rules
 
-1. **Never print, log, paste or commit a token.** Tokens start with `dk_`. The plugin stores its
-   token in `<vault>/.obsidian/plugins/dropit/data.json`. **Never read, write or create that
-   file yourself** — pairing happens in Obsidian's settings UI.
+1. **Never print, log, paste or commit a token.** Tokens start with `dk_`. The plugin keeps its
+   token in Obsidian's local storage on this device; versions up to 3.4.0 kept it in
+   `<vault>/.obsidian/plugins/dropit/data.json`. **Never read, write or create either yourself** —
+   pairing happens in Obsidian's settings UI.
 2. **Ask before creating an account.** Ask the user: *"Do you already use dropit on another device?"*
    If yes, they need a pairing code from that device (`dropit code` in the CLI). If the dropit CLI
    is installed and paired on this machine, you can run `dropit code` yourself and hand them the code.
@@ -40,7 +41,7 @@ git clone https://github.com/smart-kits/dropit-obsidian.git "$VAULT/.obsidian/pl
 ```
 
 If `$VAULT/.obsidian/plugins/dropit` already exists, stop and ask — it may hold an existing
-pairing (`data.json`). To update an existing install, use `git -C "$VAULT/.obsidian/plugins/dropit" pull`.
+pairing and the user's settings (`data.json`). To update an existing install, use `git -C "$VAULT/.obsidian/plugins/dropit" pull`.
 
 ### 3 · Enable
 
@@ -71,9 +72,11 @@ Chinese — [README.zh-CN.md](./README.zh-CN.md) names them.
 
 ### 6 · Warn about vault sync
 
-If the vault is synced or published (Git, iCloud, Obsidian Sync, a public repo), tell the user
-to exclude `.obsidian/plugins/dropit/data.json` — it contains the token. For a Git-backed vault,
-offer to add that path to the vault's `.gitignore`.
+A vault paired with this version keeps the token outside the vault, so syncing or publishing the vault
+doesn't take it along. If the user signed in with 3.4.0 or earlier, the token is still in
+`.obsidian/plugins/dropit/data.json`: ask them to press *Settings → dropit → Devices → Move to this device* once,
+and, for a Git-backed vault, offer to add that path to the vault's `.gitignore`. A version of that file
+already committed or synced still holds the token: removing the device and pairing again makes it useless.
 
 ### Uninstall
 
@@ -85,8 +88,8 @@ and `dropit revoke <device_id>` from a CLI with a full token.
 
 | Notice | Meaning | Fix |
 |---|---|---|
-| `Invalid token` · `This device was removed` | Token invalid or device revoked | 👤 *Devices → Unpair*, then join with a fresh code |
-| `Invalid pairing code` · `Pairing code expired` | Wrong or expired code | Get a fresh code (valid 5 min) |
+| `This device is no longer signed in` · `This device was removed` | Token invalid or device revoked | 👤 *Devices → Unpair*, then join with a fresh code |
+| `This pairing code is invalid or already used…` · `Pairing code expired` | Wrong, used or expired code | Ask the user to check the device list on the device that showed the code and remove any device they don't know, then get a fresh code (valid 5 min) |
 | `Device limit reached` | Device limit reached | 👤 remove an unused device under *Settings → dropit → Devices* |
 | `⚠ dropit` in the status bar | The last sync failed; hover for the reason | Check the network; the built-in server address is tried automatically |
 | Nothing arrives | Plugin disabled, or not paired | Check steps 3–4; details are in the developer console under `[dropit]` |
