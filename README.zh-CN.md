@@ -2,15 +2,20 @@
 
 [English](./README.md) · **简体中文**
 
-**在手机、浏览器、终端里投的东西，几秒后就成了你 vault 里的笔记 ——
-有标题、图片嵌在里面、出处带着链接。反过来，vault 里的任何东西，右键就能发出去。**
+**一次投递，几秒后就是库里的一篇笔记：有标题，图片嵌在正文中，来源可以点开。
+还可以由你自己的 AI 接着处理。库里的任何内容，右键就能发送到其他设备。**
 
-不用连同一个网络，Obsidian 也不用一直开着：期间投来的内容，打开时一并送达。
-桌面端和移动端都能用。它是 [dropit](https://github.com/smart-kits/dropit-client) 的一部分：一条只连着你自己设备的私人管道。
+- **随处都能投递。** 安卓和 iPhone 的分享面板、Chrome 和 Edge、终端、任何浏览器。
+- **不需要一直开着。** 不用同一个网络，Obsidian 关着也没关系：期间投递的内容，打开时自动补齐。
+- **用你自己的 AI。** 投递 PDF 时附上「列出里面的日期」，电脑上的 Claude Code、Codex 或 Antigravity 就会处理，结果保存在库里。默认关闭。
+  [怎么使用](#用-ai-agent-或你自己的命令处理收到的内容)
+- **按你的方式存放。** 每次新建一篇笔记、追加到指定笔记，或用你的模板写进当天的日记。
 
-![手机分享的照片；视频链接、视频、语音和 PDF；一句话加三张截图和复制的文字；浏览器里的段落和页面；从 Obsidian 发到手机的笔记、文件和选中的文字；Obsidian 关着时发的东西重开后补齐；以及把每条内容交给你自己命令的那个设置。](./media/obsidian-tour.webp)
+桌面端和移动端都能用。免费使用，不需要邮箱或手机号。它是 [dropit](https://github.com/smart-kits/dropit-client) 的一部分：一次投递，所有设备都收到。
 
-<sub>画面内容：《Attention Is All You Need》的 arXiv 页面（Vaswani 等，arXiv:1706.03762）· NASA 照片（NASA/Anil Menon）。其余页面和文件是为演示自制的。</sub>
+![iPhone 的照片成为一篇笔记；录音和一句说明进入同一篇笔记；在设置里选择新建笔记、写到一篇笔记末尾或写进当天日记；浏览器里的段落带着来源；Obsidian 关着时发来的文字和 PDF，打开后就在；三个文件发到另一台电脑的文件夹；当前笔记发到手机；一个链接由 Claude Code 读完，把要点写进笔记。](./media/obsidian-tour.webp)
+
+<sub>手机界面是画的，发出和收到的内容是真实的。画面内容：Wikivoyage 的 Porto 页面、Wikipedia 的 Spaced repetition 条目（均为 CC BY-SA）· Pitamakan 湖的照片（美国冰川国家公园，公共领域）· 空间站拍摄的星轨（NASA/Anil Menon）。其余页面和文件是为演示自制的。</sub>
 
 ## 用起来是什么感觉
 
@@ -34,9 +39,11 @@
 |---|---|---|---|---|
 | **iPhone · iPad** | **dropit** 快捷指令（分享菜单、轻点背面） | ✓ | —（在 Obsidian 手机版里看，或在 Safari 里用网页收件箱） | 用 Safari 打开官网 →「安装快捷指令」 |
 | **Android** | dropit App | ✓ | ✓（弹通知） | 官网或 [Releases](https://github.com/smart-kits/dropit-client/releases) 里的 APK |
-| **Chrome · Edge** | 扩展 | ✓ | — | 官网「设备」页，或 [代码仓库](https://github.com/smart-kits/dropit-client) |
+| **Chrome · Edge** | 扩展 | ✓ | ✓（打开弹窗时获取） | [Chrome 应用商店](https://chromewebstore.google.com/detail/lfmnddendhgpgleplebbkkhipjiohpba) · [Edge 加载项](https://microsoftedge.microsoft.com/addons/detail/immpgljphljljmffjmigdeolmkokcnhj) |
 | **终端**（macOS、Linux） | `dropit` | ✓ | ✓ | 官网「设备」页，或 [代码仓库](https://github.com/smart-kits/dropit-client) |
-| **任何浏览器** | 网页收件箱 | ✓ | ✓（点「拉取新内容」） | 不用装：官网本身 |
+| **任何浏览器** | 网页收件箱 | ✓ | ✓（页面打开时自动获取） | 不用装：官网本身 |
+| **思源笔记** | 插件 | ✓ | ✓ | [dropit-siyuan](https://github.com/smart-kits/dropit-siyuan) |
+| **Claude Code · Codex · Antigravity** | 插件 | ✓（你提出要求时） | ✓（你提出要求时） | [dropit-plugin](https://github.com/smart-kits/dropit-plugin) |
 | **手机上的 Obsidian** | 这个插件，装在手机版里 | ✓ | ✓ | 社区插件，和现在这个一样 |
 
 **怎么把它们加进来：**「设置 → dropit → 添加设备」会显示 6 位配对码和二维码，5 分钟有效。在另一台设备上输入它，或用它的相机扫二维码

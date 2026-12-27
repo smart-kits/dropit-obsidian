@@ -2,15 +2,20 @@
 
 **English** · [简体中文](./README.zh-CN.md)
 
-**What you send from your phone, your browser or your terminal lands in your vault as notes —
-titled, images embedded, sources linked. And anything in your vault goes out with a right-click.**
+**Send once, and it is a note in your vault seconds later: titled, images embedded, sources linked.
+Your own AI can finish the job. And anything in your vault goes out to your devices with a right-click.**
 
-No shared network, and Obsidian doesn't have to be open: what was sent meanwhile arrives when you open it.
-Desktop and mobile. Part of [dropit](https://github.com/smart-kits/dropit-client), a private pipe between your own devices.
+- **From wherever you are.** Android and iPhone share sheets, Chrome and Edge, a terminal, any browser.
+- **Nothing to keep open.** No shared network, and Obsidian can be closed: what was sent meanwhile arrives when you open it.
+- **Your AI, your vault.** Share a PDF with "list the dates in this", and Claude Code, Codex or Antigravity on your computer does it and saves the
+  result here. Off until you turn it on. [How it works](#process-what-arrives-with-an-ai-agent-or-a-command)
+- **Your structure.** A new note each, the end of one note, or today's daily note with your template.
 
-![A photo shared on the phone; a video link, a clip, a voice note and a PDF; a line with three screenshots and copied text; a paragraph and a page from the browser; a note, files and a passage sent from Obsidian to the phone; catching up after Obsidian was closed; and the setting that hands each item to your own command.](./media/obsidian-tour.webp)
+Desktop and mobile. Free, with no email or phone number. Part of [dropit](https://github.com/smart-kits/dropit-client): send once, get it on every device.
 
-<sub>Shown: the arXiv page of <i>Attention Is All You Need</i> (Vaswani et al., arXiv:1706.03762) · a NASA photograph (NASA/Anil Menon). Other pages and files are made for the demo.</sub>
+![A photo from the iPhone becomes a note; a recording and a line about it land in one note; the setting that chooses between new notes, one note and the daily note; a paragraph from the browser with its source; text and a PDF sent while Obsidian was closed, there when it opens; three files to a folder on another computer; the current note to the phone; and a link that Claude Code reads and sums up in the note.](./media/obsidian-tour.webp)
+
+<sub>The phone screens are drawn; what they send and what arrives is real. Shown: the Porto page of Wikivoyage and “Spaced repetition” on Wikipedia (both CC BY-SA) · a photograph of Pitamakan Lake (Glacier National Park Service, public domain) · star trails from the Space Station (NASA/Anil Menon). Other pages and files are made for the demo.</sub>
 
 ## What it's like
 
@@ -35,9 +40,11 @@ The plugin is one device of one account; the other devices are other dropit clie
 |---|---|---|---|---|
 | **iPhone · iPad** | The **dropit** shortcut (share sheet, Back Tap) | ✓ | — (read it here in Obsidian mobile, or in the web inbox in Safari) | Open the site in Safari → *Install the shortcut* |
 | **Android** | The dropit app | ✓ | ✓ (a notification) | The APK on the site or in [Releases](https://github.com/smart-kits/dropit-client/releases) |
-| **Chrome · Edge** | The extension | ✓ | — | The site → *Devices*, or [the repository](https://github.com/smart-kits/dropit-client) |
+| **Chrome · Edge** | The extension | ✓ | ✓ (when you open its popup) | [Chrome Web Store](https://chromewebstore.google.com/detail/lfmnddendhgpgleplebbkkhipjiohpba) · [Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/immpgljphljljmffjmigdeolmkokcnhj) |
 | **Terminal** (macOS, Linux) | `dropit` | ✓ | ✓ | The site → *Devices*, or [the repository](https://github.com/smart-kits/dropit-client) |
-| **Any browser** | The web inbox | ✓ | ✓ (press *Pull new items*) | Nothing to install: the site itself |
+| **Any browser** | The web inbox | ✓ | ✓ (by itself while the page is open) | Nothing to install: the site itself |
+| **SiYuan** | The plugin | ✓ | ✓ | [dropit-siyuan](https://github.com/smart-kits/dropit-siyuan) |
+| **Claude Code · Codex · Antigravity** | A plugin | ✓ (when you ask) | ✓ (when you ask) | [dropit-plugin](https://github.com/smart-kits/dropit-plugin) |
 | **Obsidian on your phone** | This plugin, on the mobile app | ✓ | ✓ | Community plugins, like this one |
 
 **Joining each of them:** *Settings → dropit → Add a device* shows a 6-character code and a QR code, valid 5 minutes. Type it on the other device, or scan
