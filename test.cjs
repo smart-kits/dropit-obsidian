@@ -2287,6 +2287,15 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     await cut.p.sync(false);
     await cut.p.hookQueue;
     ok('a run that ended leaves no mark behind', !kept.has('dropit-ai-run'), JSON.stringify([...kept]));
+    // A crash right after the answer: only what is on the disk by then counts, so each change of the mark is written out at once
+    const disk = [], load = Module._load;
+    Module._load = (req, ...rest) => (req === 'electron' ? { remote: { getCurrentWebContents: () => ({ session: { flushStorageData: () => disk.push(kept.has('dropit-ai-run')) } }) } } : load(req, ...rest));
+    try {
+      serve({ 'GET /v1/pull': pages([text(397, LONG)]) });
+      await cut.p.sync(false);
+      await cut.p.hookQueue;
+    } finally { Module._load = load; }
+    ok('the mark is on the disk while the AI works, and off it as soon as it is done', disk.length >= 2 && disk[0] === true && disk.at(-1) === false, JSON.stringify(disk));
 
     const missing = await run({ handlers: [fakeRule({ agent: 'claude', argv: undefined })] });
     ok('an agent that is not on this computer is a failed run, not a crash', resultsIn(missing.files).length === 0 && missing.p.runs[0]?.why === 'agent-missing');

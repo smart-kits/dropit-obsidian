@@ -3267,7 +3267,11 @@ const DropitPlugin = class DropitPlugin extends Plugin {
 
   /** What is with the AI now. Kept on this computer only: in the synced settings, another computer would take a run still going here for one cut off */
   aiRunning(at) {
-    try { this.app.saveLocalStorage?.(AI_RUN_KEY, at); } catch { /* not kept: a run cut off is then not told */ }
+    try {
+      this.app.saveLocalStorage?.(AI_RUN_KEY, at);
+      // Written to disk at once: left to itself it can take a minute, and a crash in between would call a finished run cut off
+      if (isDesktop()) require('electron').remote.getCurrentWebContents().session.flushStorageData();
+    } catch { /* not kept: a run cut off is then not told */ }
   }
 
   /** Send a result back to the device its item came from: a send like any other. Never throws, and nothing waits for it */
