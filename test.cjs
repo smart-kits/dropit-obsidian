@@ -712,6 +712,27 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     }
   }
 
+  console.log('── Pairing again: what the AI may process goes with the account ──');
+  {
+    const rule = { name: 'r', enabled: true, auto: true, agent: 'claude', mode: 'auto', kinds: ['text'], prompt: 'x' };
+    const pairAgain = async (devices, created) => {
+      const { p } = await makePlugin({ agents: { v: 1, consented: true, paused: false, devices, handlers: [rule] } });
+      serve({ 'GET /v1/me': () => ({ json: { plan: 'free', created_at: 1000 } }), 'GET /v1/pull': () => ({ json: { items: [], has_more: false, next_after: 0 } }), 'POST /v1/ws/ticket': () => ({ status: 503, json: { error: 'INTERNAL' } }) });
+      await p.noteAccount({ created_at: 1000 });
+      const on = p.autoOn(), saved = [], save = p.save.bind(p);
+      p.save = async (...a) => { saved.push(p.autoOn()); return save(...a); };
+      serve({ 'GET /v1/me': () => (created ? { json: { plan: 'free', created_at: created } } : { status: 500, json: { error: 'INTERNAL' } }), 'GET /v1/pull': () => ({ json: { items: [], has_more: false, next_after: 0 } }), 'POST /v1/ws/ticket': () => ({ status: 503, json: { error: 'INTERNAL' } }) });
+      await p.adopt({ token: 'dk_new', device_id: 'd_new' });
+      p.unloaded = true;
+      return { on, first: saved[0], now: p.autoOn(), devices: p.settings.agents.devices };
+    };
+    const one = [{ id: 'd_phone', name: 'Phone' }], same = await pairAgain(one, 1000), all = await pairAgain(null, 1000), other = await pairAgain(one, 2000), otherAll = await pairAgain(null, 2000), unknown = await pairAgain(one, 0);
+    ok('the same account: the chosen devices stay chosen, and it stays on', same.on && same.now && same.devices?.length === 1 && same.devices[0].id === 'd_phone' && all.now && all.devices === null, JSON.stringify([same, all]));
+    ok('another account: nobody has chosen its devices, so it is off', other.on && !other.now && other.devices === null && !otherAll.now, JSON.stringify([other, otherAll]));
+    ok('the account can not be read: off as well', !unknown.now, JSON.stringify(unknown));
+    ok('off from the first moment, not only once the account is known', same.first === false && other.first === false);
+  }
+
   console.log('── A stale server address heals itself ──');
   {
     const { p } = await makePlugin({}, { token: 'dk_x', endpoint: 'https://old.example.com' });

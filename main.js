@@ -1568,6 +1568,8 @@ const STRINGS = {
       sendOnly: 'can only send',
       reply: 'Send results back to the device they came from',
       replyTip: 'Uses your daily sends.',
+      offAfterPairing: 'dropit: this vault was paired again, so automatic AI processing is off. New items are only saved.',
+      offOpen: 'Open settings',
       devicesTold: 'dropit: this agent’s permissions are not limited, so it runs only for devices you choose, and none is chosen yet. Until then, what arrives is only saved.',
       devicesChoose: 'Choose devices',
       replySent: (seq, name) => `dropit: the result of #${seq} was sent back${name ? ` to ${name}` : ''}`,
@@ -1978,6 +1980,8 @@ const STRINGS = {
       sendOnly: '只能投递',
       reply: '将处理结果发回投递的设备',
       replyTip: '占用每日投递条数。',
+      offAfterPairing: 'dropit：这个仓库重新配对过，AI 自动处理已关闭，收到的内容只保存。',
+      offOpen: '打开设置',
       devicesTold: 'dropit：这个 agent 的权限不受限制，只处理你选择的设备投来的内容，目前还没有选择。在此之前，收到的内容只保存。',
       devicesChoose: '选择设备',
       replySent: (seq, name) => `dropit：#${seq} 的处理结果已发回${name ? `「${name}」` : ''}`,
@@ -4317,13 +4321,22 @@ const DropitPlugin = class DropitPlugin extends Plugin {
   async adopt({ token, device_id, replaced }) {
     if (replaced && replaced.how !== 'issuer') new Notice(t.replacedOld(replaced.name));
     this.signinHere = true;
-    Object.assign(this.settings, { token, device_id, accountTag: '', previous_token: '', cursor: 0, maxSeq: 0, batches: {}, batchRuns: {}, agents: { ...this.settings.agents, devices: null }, sent: [], appended: [], missingAt: {}, lastArrival: null, targets: [],
+    // No devices chosen means all of them, and which ones "all" are goes with the account: off until it is known to be the same one
+    const was = { account: this.settings.accountTag, agents: this.settings.agents, on: this.autoOn() };
+    const off = { ...was.agents, devices: null, handlers: was.agents.handlers.map((r) => ({ ...r, auto: false })) };
+    Object.assign(this.settings, { token, device_id, accountTag: '', previous_token: '', cursor: 0, maxSeq: 0, batches: {}, batchRuns: {}, agents: off, sent: [], appended: [], missingAt: {}, lastArrival: null, targets: [],
       noRealtimeNoticed: false, trialEndingNoticed: false, fullNoticedDay: null,
       moments: {}, lastPlan: '', lastPaidUntil: 0, momentsCheckedAt: 0 });
     Object.assign(this, { noRealtime: false, realtimeWhy: null, realtimeUntil: null, authLost: null });
     this.batchMembers.clear();
     await this.save();
     await this.noteAccount(await this.accountNow(true));      // which account this is, before its first notes are written
+    if (was.account && was.account === this.settings.accountTag) {
+      this.settings.agents = was.agents;
+      await this.save();
+    } else if (was.on) {
+      linkNotice(t.agents.offAfterPairing, () => { this.app.setting?.open?.(); this.app.setting?.openTabById?.(this.manifest.id); }, t.agents.offOpen, 30_000);
+    }
     await this.sync(true, { why: 'pair' });
     this.connect();
     this.refreshEndpoints();
