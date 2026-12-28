@@ -168,8 +168,8 @@ Inbox/10-16 14.02 Thursday meeting.md          ← the same note, once it was pr
 - **It is off until you turn it on, and the first time you are shown what it will do:** the program and its full
   list of arguments, its permission, and that **everything that arrives and matches the rule is handed to the agent
   you chose**. dropit does not handle or keep it, and does not call a model or keep a key — the agent uses its own sign-in.
-- **You choose which devices may set it off**, in that same dialog; none is ticked for you. What the others send is only saved. Change it
-  later under *AI settings → Devices that can set it off*. After an upgrade nothing runs until you have chosen, and a notice asks once per start.
+- **What any of your other devices sends is processed**, also one you add later. To take only some of them, untick *All devices* under
+  *AI settings → Devices that can set it off*; what the rest send is then only saved. An agent whose permissions you don't limit runs only for devices you have chosen.
 - **What you ask for is done.** A text that asks for something in your own words, alone or together with a PDF, pictures or a link, is handled as asked:
   "Pull the dates out of this" with a PDF, for example. When you share from the phone or right-click in the browser, a note you add ("list the tools it names")
   arrives with the item, as one send, and is what the agent does with it. A text that asks for nothing (a note, an address, a password) is only tidied, and words
@@ -226,8 +226,8 @@ picture on the computer.
 
 ### Safety
 
-- **What arrives is untrusted input.** Anyone who can send from a device you ticked can put text in front of the
-  agent; tick only devices that are yours. So the content only ever goes to the agent's **standard input**, inside a block marked as data, never onto a
+- **What arrives is untrusted input.** Anyone who can send from a device on your account can put text in front of the
+  agent; keep only devices that are yours, or choose which ones count. So the content only ever goes to the agent's **standard input**, inside a block marked as data, never onto a
   command line and never into your instructions; and for a text, the agent **has no tools**, unless the text has links in it: then it can open the public sites they point to (at most three; for X, GitHub and Bilibili also their public API). Addresses written as an IP, and names that only exist inside a network, are never opened.
 - **The agent starts in an empty temporary folder** with only `PATH`, `HOME` and `USER` in its environment, a time
   limit, and no retry. The folder is removed afterwards.

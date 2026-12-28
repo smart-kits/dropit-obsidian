@@ -1300,7 +1300,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       p.api = async (m, path) => (path === '/v1/me' ? paid : {});
       notices.length = 0;
       await p.accountMoments(paid);
-      ok('P1: a paid year with under a week left says when it ends, once', notices.length === 1 && /Paid ends on \d{4}-\d{2}-\d{2}/.test(notices[0]) && !/\d+ items a day/.test(notices[0]) && typeof lastNotice.m === 'object' && lastNotice.m.links[0].href === '#' && /^Renew a year/.test(lastNotice.m.links[0].text), JSON.stringify(notices));
+      ok('P1: a paid year with under a week left says when it ends, once', notices.length === 1 && /Paid ends on \d{4}-\d{2}-\d{2}/.test(notices[0]) && !/\d+ items a day/.test(notices[0]) && typeof lastNotice.m === 'object' && lastNotice.m.links[0].href === '#' && /^Upgrade to lifetime$/.test(lastNotice.m.links[0].text), JSON.stringify(notices));
       await p.accountMoments(paid);
       ok('P1: not again for the same end', notices.length === 1, JSON.stringify(notices));
       ok('P1: the settings page line shows the date', /Paid until \d{4}-\d{2}-\d{2}/.test(T.STRINGS.en.account({ ...paid, devices_used: 1, devices_limit: 10, bytes_used: 0, bytes_limit: 1048576 })), 'account line');
@@ -1373,7 +1373,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     const entry = (m) => { const log = []; p.tab.accountEntry(row(log), m); return log.map((o) => o.text); };
     ok('settings line: free with a link: See plans', JSON.stringify(entry({ plan: 'free', upgrade_url: UPL })) === '["See plans"]', JSON.stringify(entry({ plan: 'free', upgrade_url: UPL })));
     ok('…free without one: nothing', entry({ plan: 'free' }).length === 0);
-    ok('…paid and ending within a week, not renewing: Renew; renewing or far off: nothing', JSON.stringify(entry({ plan: 'paid', renews: false, paid_until: Date.now() + 3 * DAY })) === '["Renew"]' && entry({ plan: 'paid', renews: true, paid_until: Date.now() + 3 * DAY }).length === 0 && entry({ plan: 'paid', renews: false, paid_until: Date.now() + 30 * DAY }).length === 0);
+    ok('…paid and ending within a week, not renewing: lifetime, which is what is on sale; renewing or far off: nothing', JSON.stringify(entry({ plan: 'paid', renews: false, paid_until: Date.now() + 3 * DAY })) === '["Upgrade to lifetime"]' && entry({ plan: 'paid', renews: true, paid_until: Date.now() + 3 * DAY }).length === 0 && entry({ plan: 'paid', renews: false, paid_until: Date.now() + 30 * DAY }).length === 0);
   }
 
   console.log('── Real-time trial: countdown, end, full for today ──');
@@ -1768,6 +1768,7 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
   {
     const { noteTitle } = DropitPlugin;
     ok('a title keeps what reads: quotes and <> dropped, not turned into _', noteTitle(text(81, '<% "PWNED" %>')) === '09-17 08.00 % PWNED %', noteTitle(text(81, '<% "PWNED" %>')));
+    ok('…an address among words is named from its host on', noteTitle(text(84, 'see https://example.com today')) === '09-17 08.00 see example.com today', noteTitle(text(84, 'see https://example.com today')));
     ok('…a path still reads as one', noteTitle(text(82, 'https://example.com/a/b', { kind: 'url' })) === '09-17 08.00 example.com_a_b');
     ok('…nothing left but symbols: just the time', noteTitle(text(83, '"<>"')) === '09-17 08.00', noteTitle(text(83, '"<>"')));
   }
@@ -3352,11 +3353,15 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
     }
 
     for (const [why, item, agents] of [
-      ['another device', ask(undefined, { device_id: 'd_key' }), {}], ['no device chosen', ask(), { devices: [] }], ['settings from before there was a choice', ask(), { devices: undefined }],
+      ['another device', ask(undefined, { device_id: 'd_key' }), {}], ['no device chosen', ask(), { devices: [] }],
       ['a result an agent sent back', ask(undefined, { meta: { agent: { re: 4 } } }), {}], ['no device on the item', ask(undefined, { device_id: undefined }), {}],
     ]) { r = await run([item], { agents }); ok(`${why}: saved, not asked for, not run, nothing goes back`, r.runs.length === 0 && r.claimed.length === 0 && r.back.length === 0 && notesIn(r.files).length === 1, JSON.stringify([r.runs.length, r.back.length, [...r.files.keys()]])); }
-    r = await run([ask(), ask()], { agents: { devices: undefined } });
-    ok('…and before the choice was made, that is said once, with a way to choose', lastNotice != null && notices.filter((n) => String(n).includes(A.devicesTold)).length === 1, notices.join('|'));
+    r = await run([ask(undefined, { device_id: 'd_later' }), ask(undefined, { device_id: 'd_me' })], { agents: { devices: undefined } });
+    ok('no device chosen: what any other device sends is handled, also one that joined later; nothing to choose is said', r.runs.length === 1 && r.back.length === 1 && !notices.some((n) => String(n).includes(A.devicesTold)), JSON.stringify([r.runs.length, notices]));
+    for (const [why, rule] of [['no limits', replying({ mode: 'open' })], ['a command of one\'s own', fakeRule({ reply: true })]]) {
+      r = await run([ask('MODE:echo'), ask('MODE:echo')], { agents: { devices: undefined }, rules: [rule] });
+      ok(`…but not by an agent with ${why}: saved, and it is said once, with a way to choose`, r.runs.length === 0 && r.back.length === 0 && lastNotice != null && notices.filter((n) => String(n).includes(A.devicesTold)).length === 1, JSON.stringify([r.runs.length, notices]));
+    }
 
     // a batch
     const g = (i, n, id = 'bat1') => ({ meta: { group: { id, i, n } } });
@@ -3427,11 +3432,11 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       ok('…a batch: what was written is about all of it (opening its link is a run of its own)', r.runs.length === 2 && r.claimed.length === 1 && r.back.length === 1, JSON.stringify([r.runs.length, r.claimed, r.back, r.p.runs])); }
 
     // the dialog: the choice is part of the one confirmation
-    const drawDialog = async (devices, consented, tick) => {
+    const drawDialog = async (devices, consented, tick, more = { mode: 'open' }) => {
       const { p } = await makePlugin({ device_id: 'd_me', ...agentsOf([], { devices: undefined, consented }) });
       p.api = async () => ({ devices });
       p.detect = async () => FOUND;
-      const rule = X.newRule('claude', null, ALL, false, 'en');
+      const rule = { ...X.newRule('claude', null, ALL, false, 'en'), ...more };
       const inputs = []; const shown = [];
       const node = () => ({ createDiv: (o = {}) => { if (o.text) shown.push(o.text); return node(); }, createSpan: (o = {}) => { if (inputs.length) inputs.at(-1).label = o.text; return node(); }, addClass() {}, setText(v) { if (v) shown.push(v); }, empty() {}, toggle(v) { this.on = v; }, appendText() {}, addEventListener() {},
         createEl(tag, o = {}) { if (o.text) shown.push(o.text); if (tag !== 'input') return node(); const i = { checked: false, addEventListener(ev, fn) { i.fire = fn; } }; inputs.push(i); return i; } });
@@ -3447,8 +3452,10 @@ const PNG_BYTES = () => Uint8Array.from(PNG).buffer;   // its own ArrayBuffer: a
       return { p, rule, inputs, shown, go, asked };
     };
     const others = [{ device_id: 'd_me', name: 'Me', scope: 'full' }, { device_id: PHONE.id, name: 'Phone', scope: 'full' }, { device_id: 'd_key', name: 'Key', scope: 'ingest_only' }];
-    let d = await drawDialog(others, false);
-    ok('turning it on: the other devices are there to tick, none ticked, and one that can only send says so', d.inputs.length === 3 && d.inputs.some((i) => i.label === 'Phone' && !i.checked) && d.inputs.some((i) => /can only send/.test(i.label) && !i.checked), JSON.stringify(d.inputs));
+    let d = await drawDialog(others, false, async (inputs, go) => { const back = inputs.find((x) => x.label === A.reply); back.checked = true; back.fire(); await go(); }, {});
+    ok('turning it on: every device, so there is only one box, for sending results back; one press agrees', d.inputs.length === 1 && (await d.asked) === true && d.p.settings.agents.devices === null && d.p.settings.agents.consented && d.rule.reply === true, JSON.stringify(d.inputs));
+    d = await drawDialog(others, false);
+    ok('turning on an agent with no limits: the other devices are there to tick, none ticked, and one that can only send says so', d.inputs.length === 3 && d.inputs.some((i) => i.label === 'Phone' && !i.checked) && d.inputs.some((i) => /can only send/.test(i.label) && !i.checked), JSON.stringify(d.inputs));
     ok('…it says how often it runs at most', d.shown.length > 0 && /10 runs an hour and 30 a day/.test(A.consentLimits(10, 30)));
     await d.go();
     ok('…confirming with none ticked: not agreed to yet', d.p.settings.agents.consented === false && d.p.settings.agents.devices === null);

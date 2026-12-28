@@ -28,8 +28,8 @@ const {
  * What arrives is untrusted: anyone holding a send-only key for the account can put text in front of the agent.
  * So (1) the content only ever goes to the agent's standard input, inside a <content> block, never on a command
  * line and never into the instructions; (2) the agent runs with no tools unless the person chose more;
- * (3) its answer is cleaned before anyone writes it down (sanitizeAnswer); (4) by itself it only runs for the devices the
- * person ticked (triggerProblem), and only so often (takeRun).
+ * (3) its answer is cleaned before anyone writes it down (sanitizeAnswer); (4) by itself it only runs for the account's other
+ * devices, or the ones the person chose (allowOf, triggerProblem), and only so often (takeRun).
  *
  * What the sender asks for in their own words is done (see mayAsk). Only where there is nothing to misuse: with no tools at all, or
  * with nothing but copies of this item's files and no network. Where the agent can go online, what arrived stays data.
@@ -560,14 +560,23 @@ function composeInput(handler, item, fileNames, act = false, { ask = null, pages
 /** Was this written by an agent (an answer sent back)? Nothing handles it again, on any device */
 const agentMade = (item) => !!(item && item.meta && typeof item.meta === 'object' && item.meta.agent);
 
+/** Is there nothing here to misuse? An agent whose limits were checked, holding only what each item needs. Not a command of one's own, no limits, or any website */
+const confined = (rule) => !!(rule && RUN_AGENTS[rule.agent]?.verified) && !['open', 'web'].includes(rule.mode);
+
 /**
- * May this item start something by itself? `allow`: the ids of the devices the person ticked, `selfId`: this one. The id is the
+ * The devices that may set a rule off: the ids of the chosen ones; with none chosen (`devices` is not a list) every device, also ones
+ * added later, but only for a confined rule. What can do things on this computer runs for nobody until devices are chosen.
+ */
+const allowOf = (devices, rule) => (Array.isArray(devices) ? devices.filter((d) => d && typeof d.id === 'string').map((d) => d.id) : confined(rule) ? 'all' : []);
+
+/**
+ * May this item start something by itself? `allow`: see allowOf, `selfId`: this device. The id is the
  * one the service gives (the sender's key decides it), never a name or a `source`, which the sender writes. → why not, or null
  */
 function triggerProblem(item, { allow, selfId }) {
   if (agentMade(item)) return 'skipped:agent-made';
   if (!item.device_id || item.device_id === selfId) return 'skipped:own';
-  return (allow || []).includes(item.device_id) ? null : 'skipped:device';
+  return allow === 'all' || (allow || []).includes(item.device_id) ? null : 'skipped:device';
 }
 
 // ── Limits, shared by every dropit on this computer ─────────────────────
@@ -1320,14 +1329,14 @@ const STRINGS = {
     keepLabel: (p) => `Keep real-time delivery${p.trial ? ` · first month ${p.trial}` : p.year ? ` · ${p.year} a year` : ''}`,
     keepNote: (p) => (p.year ? (p.trial ? `Then ${p.year} a year, cancel anytime` : 'Cancel anytime') : ''),
     seePlans: 'See plans',
-    renewShort: 'Renew',
+    say: (what) => `dropit: ${what}`,
+    renewShort: 'Upgrade to lifetime',                                   // lifetime is what is on sale: there is no year to renew
     upShort: 'Keep real-time',
     plansUnavailable: 'dropit: the plans page isn\'t available right now',
-    renew: (p) => `Renew a year${p?.once ? ` · ${p.once}` : ''}`,
     getAgain: 'Get Paid again',
     linkFailed: (msg) => `dropit: couldn't open the plans page (${msg})`,
     linkTooMany: 'dropit: too many tries today — try again tomorrow',
-    paidEnding: (date, line) => `dropit: Paid ends on ${date}. ${line ? `To keep ${line}, renew a year before then.` : 'To keep it going, renew a year before then.'}`,
+    paidEnding: (date, line) => `dropit: Paid ends on ${date}. ${line ? `To keep ${line}, upgrade to lifetime before then.` : 'To keep it going, upgrade to lifetime before then.'}`,
     paidEnded: (date, line) => `dropit: Paid has ended; the account is back on Free${line ? ` (${line})` : ''}.${date ? ` What you already sent stays as it was until ${date}.` : ''}`,
     paidUntil: (date) => `Paid until ${date}`,
     trialFull: 'dropit: today\'s real-time delivery spots are full — it comes back by itself tomorrow. '
@@ -1401,7 +1410,7 @@ const STRINGS = {
     codeExpired: 'Expired — generate a new one',
     slotFull: (limit, name) => `All ${limit} device slots are in use — the new device will replace “${name}” when it joins.`,
     slotChange: 'Replace a different one',
-    slotAi: 'Connecting an AI app takes no device slot and replaces nothing.',
+    slotAi: 'ChatGPT and Claude connected online take no device slot. AI apps on a computer count together with that computer as one device.',
     slotNone: 'All device slots are in use. Remove one in the device list below first.',
     slotUpgrade: 'Or add more devices with Paid',
     slotUpgradeN: (n) => `Or go Paid — up to ${n} devices`,
@@ -1472,7 +1481,9 @@ const STRINGS = {
       promptTip: '{{kind}} is the only variable: other {{…}} are dropped, because titles, file names and text are written by whoever sent them.',
       keepOriginal: 'Keep the original note',
       devicesMay: 'Devices that can set it off',
-      devicesMayTip: 'Only what these devices send is handed to the AI. The rest is only saved to your vault.',
+      devicesMayTip: 'By default, what any of your other devices sends is handed to the AI. Choose some, and the rest is only saved to your vault.',
+      devicesMust: 'What this agent may do is not limited, so it runs only for devices you choose. The rest is only saved to your vault.',
+      devicesEvery: 'All devices, also ones added later',
       customNoLimits: 'A custom command runs exactly as you wrote it; dropit adds no limits.',
       aiSettings: 'AI settings',
       fullAccess: 'Don’t limit the agent',
@@ -1498,7 +1509,7 @@ const STRINGS = {
     },
     agents: {
       ruleName: 'Auto',
-      noteClaude: 'Permissions are set per item: a text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy.',
+      noteClaude: 'set per item. A text gets no tools; a link, or a text with links in it, may open only the public sites they point to (for X, GitHub and Bilibili also their public API); a file may read only its own copy.',
       noteOf: {
         codex: 'It has no tools: text, pictures and text files are handed over with the message. The pages behind links are opened first, by OpenAI, in a run that has only the addresses.',
         agy: 'It has no tools: text, pictures, PDF, sound and video are handed over with the message.',
@@ -1540,10 +1551,11 @@ const STRINGS = {
       needCommand: 'Enter the command: one argument per line, the program first',
       consentTitle: 'Before you turn this on',
       consentAll: 'Everything that arrives and matches the rules you turn on will be handed to the agent you chose. dropit does not handle it or keep it.',
+      consentEvery: 'By default that is what any of your other devices sends, also ones added later. To take only some of them: AI settings → Devices that can set it off.',
       consentWho: (name) => `Rule: ${name}`,
       consentRuns: 'It will start this program, with these arguments (no shell):',
       consentNoCmd: (why) => `(no command for this rule yet: ${why})`,
-      consentPerm: 'Permission',
+      consentPerm: (what) => `Permission: ${what}`,
       consentJudge: 'You decide which items match (kinds, minimum length…). dropit does not judge what should be processed. When the text you send, or a note added to it, asks for something, that is what is done.',
       consentResult: 'A received text or link becomes one note: what arrived, quoted, then the result. A file stays as it is, with the result in a note beside it.',
       consentKey: 'dropit does not call a model or keep any key: the agent uses its own sign-in.',
@@ -1556,7 +1568,7 @@ const STRINGS = {
       sendOnly: 'can only send',
       reply: 'Send results back to the device they came from',
       replyTip: 'Uses your daily sends.',
-      devicesTold: 'dropit: the AI now runs only for devices you choose, and none is chosen yet. Until then, what arrives is only saved.',
+      devicesTold: 'dropit: this agent’s permissions are not limited, so it runs only for devices you choose, and none is chosen yet. Until then, what arrives is only saved.',
       devicesChoose: 'Choose devices',
       replySent: (seq, name) => `dropit: the result of #${seq} was sent back${name ? ` to ${name}` : ''}`,
       replyFailed: (seq, why) => `dropit: the result of #${seq} was not sent back: ${why}. It is saved in your vault.`,
@@ -1732,14 +1744,14 @@ const STRINGS = {
     keepLabel: (p) => `保留实时送达${p.trial ? ` · 首月 ${p.trial}` : p.year ? ` · ${p.year}/年` : ''}`,
     keepNote: (p) => (p.year ? (p.trial ? `之后 ${p.year}/年，可随时取消` : '可随时取消') : ''),
     seePlans: '看看套餐',
-    renewShort: '续费',
+    say: (what) => `dropit：${what}`,
+    renewShort: '升级为终身版',
     upShort: '保留实时送达',
     plansUnavailable: 'dropit：套餐页暂时打不开',
-    renew: (p) => `续一年${p?.once ? ` · ${p.once}` : ''}`,
     getAgain: '重新开通',
     linkFailed: (msg) => `dropit：没能打开套餐页（${msg}）`,
     linkTooMany: 'dropit：今天点得太多了，明天再试',
-    paidEnding: (date, line) => `dropit：付费版到 ${date} 结束。${line ? `想继续保持${line}，` : '想继续用付费版，'}到期前续一年就行。`,
+    paidEnding: (date, line) => `dropit：付费版到 ${date} 结束。${line ? `想继续保持${line}，` : '想继续用付费版，'}请在到期前升级为终身版。`,
     paidEnded: (date, line) => `dropit：付费版已结束，账号回到免费版${line ? `（${line}）` : ''}。${date ? `之前投的内容仍按付费版保留到 ${date}。` : ''}`,
     paidUntil: (date) => `付费版有效到 ${date}`,
     trialFull: 'dropit：今天的实时送达名额满了，明天自动恢复。在那之前，新内容在打开 Obsidian、回到窗口或手动同步时收到。',
@@ -1809,7 +1821,7 @@ const STRINGS = {
     codeExpired: '已过期，请重新生成',
     slotFull: (limit, name) => `${limit} 台设备的名额已满，新设备加入时替换「${name}」。`,
     slotChange: '换一台',
-    slotAi: '连接 AI 应用不占设备名额，也不会替换任何设备。',
+    slotAi: '在线连接的 ChatGPT、Claude 不占设备名额；电脑上的 AI 应用和这台电脑合计为一台设备。',
     slotNone: '名额已满，先在下面的设备列表里移除一台。',
     slotUpgrade: '或升级后放得下更多设备',
     slotUpgradeN: (n) => `或升级后最多 ${n} 台设备`,
@@ -1879,7 +1891,9 @@ const STRINGS = {
       promptTip: '只有 {{kind}} 这一个变量有意义：其它 {{…}} 会被丢弃，因为标题、文件名和正文都是发送者写的。',
       keepOriginal: '保留原笔记',
       devicesMay: '可触发的设备',
-      devicesMayTip: '只有这些设备投来的内容会交给 AI，其他设备投来的只保存到库里。',
+      devicesMayTip: '默认处理所有其他设备投来的内容。选择部分设备后，其余设备投来的只保存到库里。',
+      devicesMust: '这个 agent 的权限不受限制，只对你选择的设备运行，其他设备投来的只保存到库里。',
+      devicesEvery: '所有设备，包括以后添加的',
       customNoLimits: '自定义命令按你写的原样运行，dropit 不加任何限制。',
       aiSettings: 'AI 设置',
       fullAccess: '不限制 agent',
@@ -1905,7 +1919,7 @@ const STRINGS = {
     },
     agents: {
       ruleName: '自动处理',
-      noteClaude: '权限按每条内容分别给：文字没有工具；收到链接，或文字里带链接时，只能打开它们指向的公开网站（X、GitHub、B 站还会用对应的公开接口）；文件只能读自己的副本。',
+      noteClaude: '按每条内容分别给。文字没有工具；收到链接，或文字里带链接时，只能打开它们指向的公开网站（X、GitHub、B 站还会用对应的公开接口）；文件只能读自己的副本。',
       noteOf: {
         codex: '没有任何工具：文字、图片和文本文件随消息一起交给它。链接的页面先由 OpenAI 的服务器打开，那一次运行只拿到网址。',
         agy: '没有任何工具：文字、图片、PDF、音频和视频随消息一起交给它。',
@@ -1947,10 +1961,11 @@ const STRINGS = {
       needCommand: '请填命令：每行一个参数，第一行是程序',
       consentTitle: '启用之前，先看清它会做什么',
       consentAll: '所有符合你打开的规则的收到内容，都会交给你选的 agent。dropit 不经手、不存。',
+      consentEvery: '默认处理所有其他设备投来的内容，包括以后添加的设备。只处理其中几台：「AI 设置 → 可触发的设备」。',
       consentWho: (name) => `规则：${name}`,
       consentRuns: '它会启动这个程序，参数如下（不经过 shell）：',
       consentNoCmd: (why) => `（这条规则现在还没有命令：${why}）`,
-      consentPerm: '权限',
+      consentPerm: (what) => `权限：${what}`,
       consentJudge: '哪些内容该处理，由你在规则里自己定（类型、最短长度……）。dropit 不替你判断。投递的文字或附加说明里写了要求的，按要求处理。',
       consentResult: '收到的文字或链接会变成一篇笔记：上面引用收到的原样，下面是处理结果。文件原样保留，结果写在它旁边的一篇笔记里。',
       consentKey: 'dropit 不调用模型，也不保存任何密钥：agent 用它自己原来的登录状态。',
@@ -1963,7 +1978,7 @@ const STRINGS = {
       sendOnly: '只能投递',
       reply: '将处理结果发回投递的设备',
       replyTip: '占用每日投递条数。',
-      devicesTold: 'dropit：AI 现在只处理你选择的设备投来的内容，目前还没有选择。在此之前，收到的内容只保存。',
+      devicesTold: 'dropit：这个 agent 的权限不受限制，只处理你选择的设备投来的内容，目前还没有选择。在此之前，收到的内容只保存。',
       devicesChoose: '选择设备',
       replySent: (seq, name) => `dropit：#${seq} 的处理结果已发回${name ? `「${name}」` : ''}`,
       replyFailed: (seq, why) => `dropit：#${seq} 的处理结果没有发回：${why}。结果保存在你的库里。`,
@@ -2347,7 +2362,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
         const wait = Math.max(SYNC_RETRY_MS[Math.min(this.syncFails, SYNC_RETRY_MS.length) - 1], (Number(err.data?.retry_after) || 0) * 1000);
         this.syncRetryTimer = window.setTimeout(() => this.sync(false, { why: 'retry' }), wait * (1 + Math.random() / 2));
       }
-      if (verbose) errorNotice(`dropit: ${err.message}`, err);
+      if (verbose) errorNotice(t.say(err.message), err);
     } finally {
       this.receivingDone();
       this.dropFetched();
@@ -2481,7 +2496,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
           // The service can't be reached: not this file's fault, so it doesn't count as one of its tries
           console.error('[dropit] retry', err);
           for (const s of due) { const m = this.settings.missingAt[s]; if (m?.next != null) m.next = Date.now() + 60_000; }
-          if (all) errorNotice(`dropit: ${err.message}`, err);
+          if (all) errorNotice(t.say(err.message), err);
           break;
         }
         if (this.settings.token !== token) return;        // another account now: its item of that number is not this one
@@ -2507,7 +2522,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     const n = this.failedFiles().length;
     if (!n) return;
     const notice = new Notice(createFragment((f) => {
-      f.createDiv({ text: `dropit: ${t.filesFailed(n, this.filesWaiting().length > 0)}` });
+      f.createDiv({ text: t.say(t.filesFailed(n, this.filesWaiting().length > 0)) });
       f.createDiv({ text: t.retryNow, cls: 'dropit-notice-link' });
     }), 10_000);
     (notice.messageEl ?? notice.noticeEl)?.addEventListener('click', () => this.retryFiles(true));
@@ -2934,7 +2949,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     const origin = this.originOf(payload.device, [payload.seq]);
     for (const rule of A.handlers) {
       if (this.unloaded) return;
-      if (!rule.enabled || !rule.auto) continue;
+      if (!rule.enabled || !rule.auto || (A.devices === null && !confined(rule))) continue;
       await this.processWith(rule, payload, { origin });
       await new Promise((r) => window.setTimeout(r, HOOK_GAP_MS));
     }
@@ -2956,9 +2971,10 @@ const DropitPlugin = class DropitPlugin extends Plugin {
 
   // ── A batch (items sent together) is handled once, when it is all here ──
 
-  /** Only what comes from a device the person ticked is handed on by itself; never this one's own, nor an answer an agent sent back */
+  /** Only what a device that may set it off sends is handed on by itself; never this one's own, nor an answer an agent sent back */
   mayTrigger(item) {
-    return !triggerProblem(item, { allow: (this.settings.agents.devices ?? []).map((d) => d.id), selfId: this.settings.device_id });
+    const A = this.settings.agents;
+    return !triggerProblem(item, { allow: allowOf(A.devices, A.handlers.find((r) => r.enabled && r.auto && confined(r))), selfId: this.settings.device_id });
   }
 
   /** Is there a rule that would run by itself on what arrives */
@@ -3107,7 +3123,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
     const first = rec.seen.length ? Math.min(...rec.seen) : null;
     try {
       const A = this.settings.agents;
-      const rules = A.handlers.filter((r) => r.enabled && r.auto);
+      const rules = A.handlers.filter((r) => r.enabled && r.auto && (A.devices !== null || confined(r)));
       if (!isDesktop() || !A.consented || A.paused || !rules.length) return void this.batchLog(first, 'skipped:disabled');
       const batch = await this.batchPayload(id, rec);
       if (!batch) return void this.batchLog(first, 'skipped:restart');
@@ -3488,22 +3504,22 @@ const DropitPlugin = class DropitPlugin extends Plugin {
 
   /**
    * Make sure the person has seen what this does. Asks (once, ever) and remembers the answer.
-   * `on`: it is about to run by itself, so the devices that may set it off are chosen here too (also by someone who agreed
-   * before there was such a choice)
+   * `on`: it is about to run by itself, so whether results are sent back is asked here too, and for a rule with no limits the
+   * devices that may set it off (also of someone who agreed before there was such a choice)
    * @returns {Promise<boolean>} true when it may go on
    */
   askConsent(rule, confirmText, on = false) {
     const A = this.settings.agents;
-    const devices = on && A.devices === null;
+    const devices = on && A.devices === null && !confined(rule);
     if (A.consented && !devices) return Promise.resolve(true);
-    return new Promise((resolve) => new ConsentModal(this.app, this, rule, confirmText, resolve, devices).open());
+    return new Promise((resolve) => new ConsentModal(this.app, this, rule, confirmText, resolve, { devices, reply: on }).open());
   }
 
-  /** A rule that was on before devices were chosen runs for none of them: said once a session, until the person has chosen, in one click */
+  /** A rule with no limits runs for nobody until devices are chosen: said once a session, until the person has chosen, in one click */
   tellDevices() {
-    if (this.devicesTold || !this.autoOn() || this.settings.agents.devices !== null) return;
+    const rule = this.settings.agents.handlers.find((r) => r.enabled && r.auto && !confined(r));
+    if (this.devicesTold || !this.autoOn() || this.settings.agents.devices !== null || !rule) return;
     this.devicesTold = true;
-    const rule = this.settings.agents.handlers[0];
     linkNotice(t.agents.devicesTold, () => { this.askConsent(rule, t.agents.consentGo, true).then((yes) => { if (yes) this.tab?.display?.(); }); }, t.agents.devicesChoose, 30_000);
   }
 
@@ -3889,7 +3905,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
         const line = plans?.limits?.paid ? t.limitsLine(plans.limits.paid, false) : '';
         const text = t.paidEnding(endsOn, line);
         if (plans?.payments?.open === false) new Notice(text, 15_000);
-        else linkNotice(text, () => this.openPlans(), t.renew(planPrices(plans, m)), 15_000);
+        else linkNotice(text, () => this.openPlans(), t.renewShort, 15_000);
       }
       if (s.lastPlan === 'paid' && m?.plan === 'free' && Number.isFinite(m.paid_until) && m.paid_until <= now && Number.isFinite(m.paid_grace_until)) {
         if (await this.claimMoment('P2', s.lastPaidUntil || m.paid_until)) {
@@ -4105,7 +4121,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       } catch (err) {
         if (err.code === 'DEDUPED') return void new Notice(t.alreadySent);
         if (to && err.code === 'TARGET_UNAVAILABLE') return void await this.targetsChanged(null, err);
-        errorNotice(`dropit: ${err.message}`, err);
+        errorNotice(t.say(err.message), err);
       }
     });
   }
@@ -4122,7 +4138,7 @@ const DropitPlugin = class DropitPlugin extends Plugin {
       const res = await this.ingestText(text);
       new Notice(sentText(1, [res]));
     } catch (err) {
-      if (err.code === 'DEDUPED') new Notice(t.alreadySent); else if (!err.shown) errorNotice(`dropit: ${err.message}`, err);
+      if (err.code === 'DEDUPED') new Notice(t.alreadySent); else if (!err.shown) errorNotice(t.say(err.message), err);
     }
   }
 
@@ -5083,6 +5099,7 @@ function topic(item) {
   // The first line that says something: one that is only `---`, `***`, `===` or a bare marker has nothing a name could use
   const clean = (l) => l
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')    // [text](link) → text
+    .replace(/\bhttps?:\/\//gi, '')            // an address among the words: from its host on, not `https___`
     .replace(/^[#>*\-+\s]+|[`*_~]/g, '')
     .replace(/^\d+\.\s+/, '');
   // Each line is cut before it is cleaned, so one enormous line cannot make the link pattern crawl; stop at the first usable line
@@ -6168,7 +6185,7 @@ class DropitSettingTab extends PluginSettingTab {
       this.display();
     } catch (err) {
       const url = err?.code === 'DEVICE_LIMIT_REACHED' ? upgradeLink(err.data, 'devices') : null;
-      if (err?.code !== 'DEVICE_LIMIT_REACHED' || !note) return void errorNotice(`dropit: ${err.message}`, err);
+      if (err?.code !== 'DEVICE_LIMIT_REACHED' || !note) return void errorNotice(t.say(err.message), err);
       note.createDiv({ text: err.message });
       if (!url) return;
       const n = Number((await this.plugin.plansNow())?.limits?.paid?.devices);
@@ -6348,8 +6365,8 @@ class DropitSettingTab extends PluginSettingTab {
     // Whose items it takes
     const may = new Setting(box).setName(u.devicesMay);
     may.settingEl.addClass?.('dropit-wide');
-    this.tip(may, u.devicesMayTip);
-    deviceTicks(p, may.controlEl, p.settings.agents.devices ?? [], async (chosen) => { p.settings.agents.devices = chosen; await p.save(); });
+    this.tip(may, confined(rule) ? u.devicesMayTip : u.devicesMust);
+    deviceTicks(p, may.controlEl, p.settings.agents.devices, async (chosen) => { p.settings.agents.devices = chosen; await p.save(); }, { every: confined(rule) });
 
     // What to handle: one line of boxes — what kinds of content, then whether the note that arrived is kept. Each kind writes its line of the prompt
     const handle = new Setting(box).setName(u.handle);
@@ -6582,7 +6599,7 @@ class DropitSettingTab extends PluginSettingTab {
       const now = await p.api('GET', '/v1/devices').then((r) => r.devices ?? []).catch(() => null);
       if (this.pair !== pair || pair.joined) return;                     // another code, a sign-out, or already said
       if (now && this.sawJoin(now)) {
-        new Notice(`dropit: ${t.deviceJoined(pair.joined.name, pair.gone?.name)}`);
+        new Notice(t.say(t.deviceJoined(pair.joined.name, pair.gone?.name)));
         if (this.pairBox) this.display();
       }
     };
@@ -6634,7 +6651,7 @@ class DropitSettingTab extends PluginSettingTab {
         change.addEventListener('click', (e) => {
           e.preventDefault();
           const sel = slot.createEl('select', { cls: 'dropdown' });
-          for (const d of plan.others) sel.createEl('option', { text: d.name, value: d.device_id }).selected = d.device_id === plan.pick.device_id;
+          for (const d of plan.others) sel.createEl('option', { text: plan.others.some((x) => x !== d && x.name === d.name) ? `${d.name} · ${deviceSuffix(d.device_id)}` : d.name, value: d.device_id }).selected = d.device_id === plan.pick.device_id;
           change.remove();
           sel.addEventListener('change', () => this.run(() => this.showCode(box, sel.value), false));
         });
@@ -6915,7 +6932,7 @@ class DropitSettingTab extends PluginSettingTab {
       await fn();
       if (redraw) this.display();
     } catch (err) {
-      errorNotice(`dropit: ${err.message}`, err);
+      errorNotice(t.say(err.message), err);
     }
   }
 }
@@ -7023,9 +7040,10 @@ class Confirm extends Modal {
 /**
  * The other devices of the account as boxes to tick, inside `parent`. `onChange` gets what is ticked, as { id, name }.
  * `preset`: with a single device to choose, it starts ticked; the button below is still what agrees to it.
+ * `every`: above them, one box for all devices, also later ones (`ticked` and what `onChange` gets are then null); the list shows once it is off.
  * → a promise of how many there are to choose from; null when the list could not be read
  */
-async function deviceTicks(plugin, parent, ticked, onChange, preset = false) {
+async function deviceTicks(plugin, parent, ticked, onChange, { preset = false, every = false } = {}) {
   const box = parent?.createDiv?.({ cls: 'dropit-checks-items', text: '…' });
   let list;
   try {
@@ -7035,11 +7053,24 @@ async function deviceTicks(plugin, parent, ticked, onChange, preset = false) {
     return null;
   }
   box?.setText?.(list.length ? '' : t.agents.devicesNoOther);
-  const on = new Set(ticked.map((d) => d.id));
+  const all = every && !ticked;
+  const on = new Set(all ? list.map((d) => d.device_id) : (ticked ?? []).map((d) => d.id));
   const tell = () => onChange(list.filter((x) => on.has(x.device_id)).map((x) => ({ id: x.device_id, name: x.name })));
   if (preset && list.length === 1) { on.add(list[0].device_id); tell(); }
-  for (const d of list) {
+  let rows = box;
+  if (every && list.length) {
     const lab = box?.createEl?.('label', { cls: 'dropit-check' });
+    const input = lab?.createEl?.('input', { type: 'checkbox' });
+    lab?.createSpan?.({ text: t.set.devicesEvery });
+    rows = box?.createDiv?.({ cls: 'dropit-checks-items' });
+    rows?.toggle?.(!all);
+    if (input) {
+      input.checked = all;
+      input.addEventListener('change', () => { rows?.toggle?.(!input.checked); if (input.checked) onChange(null); else tell(); });
+    }
+  }
+  for (const d of list) {
+    const lab = rows?.createEl?.('label', { cls: 'dropit-check' });
     const input = lab?.createEl?.('input', { type: 'checkbox' });
     lab?.createSpan?.({ text: d.scope === 'ingest_only' ? `${d.name} (${t.agents.sendOnly})` : d.name });
     if (!input) continue;
@@ -7057,9 +7088,9 @@ async function deviceTicks(plugin, parent, ticked, onChange, preset = false) {
  * that everything matching goes to the agent. Confirming is remembered; nothing starts before it.
  */
 class ConsentModal extends Modal {
-  constructor(app, plugin, rule, confirmText, resolve, devices = false) {
+  constructor(app, plugin, rule, confirmText, resolve, { devices = false, reply = false } = {}) {
     super(app);
-    Object.assign(this, { plugin, rule, confirmText, resolve, devices, answered: false });
+    Object.assign(this, { plugin, rule, confirmText, resolve, devices, reply, answered: false });
   }
 
   onOpen() {
@@ -7068,15 +7099,18 @@ class ConsentModal extends Modal {
     const rule = this.rule;
     contentEl.createEl('h3', { text: a.consentTitle });
     contentEl.createEl('p', { text: a.consentAll });
+    if (!this.devices && !Array.isArray(this.plugin.settings.agents.devices)) contentEl.createEl('p', { text: a.consentEvery });
     let chosen = [];
     let reply = rule.reply === true;
     let count = null;
     let hint;
     if (this.devices) {
       contentEl.createEl('p', { text: a.devicesAsk });
-      deviceTicks(this.plugin, contentEl.createDiv({ cls: 'dropit-consent-devices' }), [], (list) => { chosen = list; hint?.toggle(false); }, true).then((n) => { count = n; });
+      deviceTicks(this.plugin, contentEl.createDiv({ cls: 'dropit-consent-devices' }), [], (list) => { chosen = list; hint?.toggle(false); }, { preset: true }).then((n) => { count = n; });
       hint = contentEl.createDiv({ cls: 'dropit-hint', text: a.devicesPick });
       hint.toggle(false);
+    }
+    if (this.reply) {
       const lab = contentEl.createDiv({ cls: 'dropit-consent-devices' }).createEl('label', { cls: 'dropit-check' });
       const input = lab.createEl('input', { type: 'checkbox' });
       lab.createSpan({ text: a.reply });
@@ -7093,7 +7127,7 @@ class ConsentModal extends Modal {
       cmd.setText(found.argv ? joinCommand(found.argv) : a.consentNoCmd(found.plan?.why ? whyText(found.plan.why) : '—'));
     }, () => {});
     const mode = rule.agent === 'custom' ? a.modeDesc.custom : rule.mode === 'auto' ? [a.noteOf[rule.agent] ?? a.noteClaude, a.cannotOf[rule.agent]].filter(Boolean).join(' ') : `${a.modes[rule.mode]}: ${a.modeDesc[rule.mode]}`;
-    contentEl.createEl('p', { text: `${a.consentPerm}: ${mode}` });
+    contentEl.createEl('p', { text: `${a.consentPerm(mode)}` });
     const list = contentEl.createEl('ul');
     for (const line of [a.consentJudge, a.consentResult, a.consentLimits(RUN_LIMITS.hour, RUN_LIMITS.day), a.consentKey]) list.createEl('li', { text: line });
     guideLink(contentEl.createEl('p', { cls: 'dropit-hint' }));
@@ -7104,8 +7138,8 @@ class ConsentModal extends Modal {
         if (this.devices) {
           if (count && !chosen.length) return void hint.toggle(true);
           if (count) A.devices = chosen;                  // not read, or no other device yet: still to be chosen
-          rule.reply = reply;
         }
+        if (this.reply) rule.reply = reply;
         A.consented = true;
         await this.plugin.save();
         this.answered = true;
